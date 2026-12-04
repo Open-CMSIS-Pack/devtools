@@ -40,7 +40,7 @@ TEST(CtraceUnitTests, testCsvFieldEscapesDelimitersAndPreservesContents)
 
 TEST(CtraceUnitTests, testCsvRowMapperAndTraceEventSchema)
 {
-  const std::array<std::string_view, 9> expectedTypes{{
+  const std::array<std::string_view, 11> expectedTypes{{
       "itm",
       "dwt",
       "event",
@@ -50,6 +50,8 @@ TEST(CtraceUnitTests, testCsvRowMapperAndTraceEventSchema)
       "global_ts",
       "overflow",
       "error",
+      "etmv3",
+      "etmv4",
   }};
   ASSERT_TRUE(kTraceEventTypeNames == expectedTypes) << "trace event type names mismatch";
   for (const auto type : kTraceEventTypeNames) {
@@ -198,4 +200,83 @@ TEST(CtraceUnitTests, testCsvRowMapperHandlesInternalAndCustomOverflowEvents)
   EXPECT_EQ(CsvRowMapper::row(TraceEvent{PmuTraceEvent{0x81U}}), ",,pmu,3,0x81,,,");
   TraceEvent overflow{OverflowTraceEvent{"custom overflow"}};
   EXPECT_EQ(CsvRowMapper::row(overflow), ",,overflow,,,,,Trace overflow; timestamp discontinuity");
+}
+
+TEST(CtraceUnitTests, testCsvRowMapperEtmInstructionWidthsExceptionsAndStructuredNotes)
+{
+  EXPECT_EQ(CsvRowMapper::header(EtmOutputMode::Instructions),
+            "cycles,stream,type,packet,index,value,pc,address,execution,note");
+  EtmTraceEvent instruction;
+  instruction.core = EtmCore::CortexM7;
+  instruction.packet = "INSTRUCTION";
+  instruction.value = 0x2902U;
+  instruction.opcodeBytes = 2U;
+  instruction.pc = 0x08009a1cU;
+  instruction.execution = "unknown";
+  instruction.fields = {{"execution_basis", "IT_state_unavailable"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{instruction}, 18U), EtmOutputMode::Instructions),
+            ",18,ETMv4,INSTRUCTION,,0x2902,0x08009a1c,,unknown,execution_basis=IT_state_unavailable");
+  instruction.value = 0xe92d41f0U;
+  instruction.opcodeBytes = 4U;
+  instruction.execution = "executed";
+  instruction.fields = {{"execution_basis", "unpredicated_path"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(atCycle(TraceEvent{instruction}, 42U), 18U), EtmOutputMode::Instructions),
+            "42,18,ETMv4,INSTRUCTION,,0xe92d41f0,0x08009a1c,,executed,execution_basis=unpredicated_path");
+  EtmTraceEvent exception;
+  exception.packet = "exception";
+  exception.exception = 16U;
+  exception.value = 1U;
+  exception.address = 0x08100000U;
+  exception.fields = {{"exception_raw", "8"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{exception}, 34U), EtmOutputMode::Instructions),
+            ",34,ETMv3,exception,16,0x1,,0x08100000,,exception_raw=8");
+  exception.fields = {{"message", "a,b\"c\\d;e\r\nf"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{exception}, 34U), EtmOutputMode::Instructions),
+            ",34,ETMv3,exception,16,0x1,,0x08100000,,\"message=a,b\"\"c\\\\d\\;e\\r\\nf\"");
+  EXPECT_TRUE(throwsWithMessage([&] { (void)CsvRowMapper::row(TraceEvent{instruction}); },
+                               "require a configured ETM CSV schema"));
+}
+
+TEST(CtraceUnitTests, testCsvRowMapperEtmPacketsFallbackAndUnresolvedEnd)
+{
+  EXPECT_EQ(CsvRowMapper::header(EtmOutputMode::Packets),
+            "cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note");
+  EtmTraceEvent packet;
+  packet.core = EtmCore::CortexM7;
+  packet.packet = "atom_f1";
+  packet.packetSize = 1U;
+  packet.packetBytes = {0xf7U};
+  packet.fields = {{"atoms", "E"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{packet}, 18U), EtmOutputMode::Packets),
+            ",18,ETMv4,atom_f1,,,,,1,f7,atoms=E");
+  packet.packetBytes = {0x00U, 0x88U, 0xffU};
+  packet.packetSize = 3U;
+  packet.fields = {{"record", "packet"}, {"reason", "image_gap"}, {"partial", "1"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{packet}, 18U), EtmOutputMode::Instructions),
+            ",18,ETMv4,atom_f1,,,,,,record=packet;reason=image_gap;partial=1;packet_size=3;packet_bytes=00 88 ff");
+  packet.fields = {{"packet_size", "3"}, {"packet_bytes", "00 88 ff"}};
+  EXPECT_EQ(CsvRowMapper::row(TraceEvent{packet}, EtmOutputMode::Instructions),
+            ",,ETMv4,atom_f1,,,,,,packet_size=3;packet_bytes=00 88 ff");
+  EtmTraceEvent end;
+  end.packet = "eo_trace";
+  end.fields = {{"unresolved", "1"}, {"unresolved_reason", "etmv3_cancel_lookahead_missing"}, {"pending_ranges", "1"}};
+  EXPECT_EQ(CsvRowMapper::row(onStream(TraceEvent{end}, 34U), EtmOutputMode::Instructions),
+            ",34,ETMv3,eo_trace,,,,,,unresolved=1;unresolved_reason=etmv3_cancel_lookahead_missing;pending_ranges=1");
+  EXPECT_EQ(CsvRowMapper::row(TraceEvent{EtmTraceEvent{}}, EtmOutputMode::Packets), ",,ETMv3,,,,,,,,");
+}
+
+TEST(CtraceUnitTests, testCsvRowMapperPadsLegacyRowsAndInputDiagnosticsForEachEtmSchema)
+{
+  const auto itm = onStream(softwarePacket(1U, 1U, 0x41U), 3U);
+  EXPECT_EQ(CsvRowMapper::row(itm, EtmOutputMode::Instructions), ",3,itm,,1,0x41,,,,");
+  EXPECT_EQ(CsvRowMapper::row(itm, EtmOutputMode::Packets), ",3,itm,,1,0x41,,,,,");
+  EXPECT_EQ(CsvRowMapper::byteSkipRow({0U, 1U}, EtmOutputMode::Instructions),
+            ",,info,,,,,,,1 bytes skipped: no source ID");
+  EXPECT_EQ(CsvRowMapper::rawTailRow({16U, {0x00U}}, EtmOutputMode::Packets),
+            ",,error,,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 1");
+  const TraceDecodeAbort abort{16U, "decoder failure"};
+  EXPECT_EQ(CsvRowMapper::decodeAbortRow(abort, EtmOutputMode::Instructions),
+            ",,error,,,,,,,Decode aborted; trace incomplete");
+  EXPECT_EQ(CsvRowMapper::decodeAbortRow(abort, EtmOutputMode::Packets),
+            ",,error,,,,,,,,Decode aborted; trace incomplete");
 }

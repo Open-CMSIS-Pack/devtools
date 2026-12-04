@@ -28,10 +28,17 @@ endif()
 
 add_executable(CtraceUnitTests
   src/cli/CliParserTests.cpp
+  src/decode/EtmTraceDecoderTests.cpp
+  src/decode/EtmRecoveryTests.cpp
+  src/decode/EtmRangeLimitRecoveryTests.cpp
+  src/control/EtmFileDecodeTests.cpp
   src/control/DecodeConsumersTests.cpp
   src/control/TraceDirectoryJobTests.cpp
   src/decode/CortexMPostDecoderTests.cpp
   src/decode/DecodePipelineTests.cpp
+  src/decode/EtmRecordMapperTests.cpp
+  src/decode/EtmInstructionDecoderTests.cpp
+  src/decode/EtmRecordStoreTests.cpp
   src/decode/DwtPacketDecoderTests.cpp
   src/decode/OpenCsdErrorControllerTests.cpp
   src/decode/OpenCsdFormattedItmSessionTests.cpp
@@ -39,7 +46,12 @@ add_executable(CtraceUnitTests
   src/decode/OpenCsdPacketCollectorTests.cpp
   src/decode/OpenCsdTreeSessionTests.cpp
   src/decode/OpenCsdInstructionBoundaryTests.cpp
+  src/decode/OpenCsdEtmStateTests.cpp
+  src/decode/OpenCsdErrorPropagationTests.cpp
+  src/decode/OpenCsdEtmRecoveryTests.cpp
+  src/decode/OpenCsdRangeLimitTests.cpp
   src/diagnostics/DiagnosticsTests.cpp
+  src/image/CodeImageProviderTests.cpp
   src/diagnostics/RawDiagnosticSinkTests.cpp
   src/model/TraceSelectionTests.cpp
   src/model/DiagnosticMessagesTests.cpp

@@ -8,8 +8,10 @@
 #ifndef CTRACE_SRC_CLI_CLIOPTIONS_H
 #define CTRACE_SRC_CLI_CLIOPTIONS_H
 
+#include "EtmTraceEvent.h"
 #include "TraceSelection.h"
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -32,6 +34,9 @@ struct CliOptions {
   bool help = false;
   bool version = false;
   bool verbose = false;
+  EtmOutputMode etmOutput = EtmOutputMode::Instructions;
+  bool etmOutputSpecified = false;
+  std::optional<std::uint32_t> crc;
 };
 
 #endif  // CTRACE_SRC_CLI_CLIOPTIONS_H

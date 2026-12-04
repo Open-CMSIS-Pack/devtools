@@ -34,10 +34,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
 
 
  #define DCD_NAME "DCD_ETMV4"
-@@ -1772,13 +1773,14 @@
-     // walk iCount instructions
-     for (int i = 0; i < iCount; i++)
-     {
+@@ -1775,10 +1776,11 @@
 -        uint32_t opcode;
 +        uint32_t opcode = 0;
          uint32_t bytesReq = 4;
@@ -88,8 +85,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
                  {
                      instr.opcode = opcode;
                      err = instrDecode(&instr);
-@@ -2023,10 +2028,12 @@
-     {
+@@ -2024,9 +2029,11 @@
          // start off by reading next opcode;
          bytesReq = 4;
 +        opcode = 0;

@@ -357,7 +357,7 @@ TEST(CtraceUnitTests, testCsvFileOutputReportsInjectedStreamFailures)
                             [](const std::filesystem::path&) { return std::unique_ptr<CsvFileOutput::Stream>{}; });
   EXPECT_THROW(openFailure.start(), std::runtime_error);
 
-  EXPECT_THROW((void)CsvFileOutput(temporaryPath.path(), {}, {}), std::invalid_argument);
+  EXPECT_THROW((void)CsvFileOutput(temporaryPath.path(), {}, CsvFileOutput::StreamFactory{}), std::invalid_argument);
 }
 
 TEST(CtraceUnitTests, testCsvFileOutputReportsPseudoFilesystemOpenFailure)
@@ -434,5 +434,34 @@ TEST(CtraceUnitTests, testCsvFileOutputReportsFailureWritingOrClosingDecodeAbort
     EXPECT_THROW(output.stop(&failure), std::runtime_error);
     EXPECT_FALSE(std::filesystem::exists(outputPath.path()));
     EXPECT_NO_THROW(output.stop(&failure));
+  }
+}
+
+TEST(CtraceUnitTests, testCsvFileOutputKeepsConfiguredEtmSchemaWhenFilteredAndOnAbort)
+{
+  for (const auto mode : {EtmOutputMode::Instructions, EtmOutputMode::Packets}) {
+    const TemporaryTestPath outputPath("ctrace-etm-filtered-partial.csv");
+    CsvFileOutput output(outputPath.path(), TraceSelection{{"itm"}, {3U}}, mode);
+    output.start();
+    EtmTraceEvent record;
+    record.packet = "p_hdr";
+    record.packetSize = 1U;
+    record.packetBytes = {0x88U};
+    output.writeEvent(onStream(TraceEvent{record}, 34U));
+    output.writeEvent(onStream(softwarePacket(1U, 1U, 0x41U), 3U));
+    const TraceDecodeAbort failure{16U, "fatal decoder error"};
+    output.stop(&failure);
+    output.stop(&failure);
+    const auto lines = readTestLines(outputPath.path());
+    ASSERT_EQ(lines.size(), 3U);
+    if (mode == EtmOutputMode::Instructions) {
+      EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,execution,note");
+      EXPECT_EQ(lines[1], ",3,itm,,1,0x41,,,,");
+      EXPECT_EQ(lines[2], ",,error,,,,,,,Decode aborted; trace incomplete");
+    } else {
+      EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note");
+      EXPECT_EQ(lines[1], ",3,itm,,1,0x41,,,,,");
+      EXPECT_EQ(lines[2], ",,error,,,,,,,,Decode aborted; trace incomplete");
+    }
   }
 }

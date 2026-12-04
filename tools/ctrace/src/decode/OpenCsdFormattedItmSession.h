@@ -21,6 +21,7 @@
 class ITraceErrorLog;
 class ITrcGenElemIn;
 class ItmTrcPacket;
+class EtmTraceDecoder;
 
 /** @brief Receives raw ITM packets with the normalized route omitted by OpenCSD's monitor API. */
 class OpenCsdFormattedItmPacketSink {
@@ -79,7 +80,8 @@ public:
   OpenCsdFormattedItmSession(std::vector<TraceRouteIdentity> routes, ITrcGenElemIn& elementOutput,
                              ITraceErrorLog& errorLogger, OpenCsdFormattedItmPacketSink& packetSink,
                              OpenCsdUnsupportedTraceIdSink unsupportedTraceIdSink = {},
-                             OpenCsdSkippedBytesSink skippedBytesSink = {});
+                             OpenCsdSkippedBytesSink skippedBytesSink = {},
+                             EtmTraceDecoder* etmDecoder = nullptr);
   /** @brief Disconnects callbacks and destroys the formatted DecodeTree without throwing. */
   ~OpenCsdFormattedItmSession() noexcept;
 
@@ -93,8 +95,14 @@ public:
                                 std::uint32_t& processed) override;
   /** @brief Flushes pending decoder and deformatter work. */
   ocsd_datapath_resp_t flush() override;
-  /** @brief Resets one ITM decoder pair while preserving deformatter state. */
+  /** @brief Resets one protocol decoder pair while preserving deformatter state. */
   ocsd_datapath_resp_t resetRoute(std::uint8_t channel, ocsd_trc_index_t index) override;
+  /** @brief Applies ETM qualification only to errors belonging to an ETM route. */
+  bool isRecoverableError(const OpenCsdErrorRecord& error) const noexcept override;
+  /** @brief Qualifies only observed ETM incomplete packets as source-local terminal failures. */
+  bool isSourceEndError(const OpenCsdErrorRecord& error) const noexcept override;
+  /** @brief Leaves ETM recovery intervals with their protocol owner. */
+  bool ownsRouteRecovery(std::uint8_t channel) const noexcept override;
   /** @brief Signals end of trace to every configured decoder. */
   ocsd_datapath_resp_t endOfTrace() override;
 
@@ -111,6 +119,7 @@ private:
 
   // Declaration order is intentional: the tree is destroyed before every
   // callback object whose address was installed in it.
+  EtmTraceDecoder* m_etmDecoder = nullptr;
   std::vector<TraceRouteIdentity> m_routes;
   OpenCsdUnsupportedTraceIdSink m_unsupportedTraceIdSink;
   OpenCsdSkippedBytesSink m_skippedBytesSink;

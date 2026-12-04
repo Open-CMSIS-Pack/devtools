@@ -126,6 +126,8 @@ public:
    * @throws OpenCsdTreeSessionError If this is not a formatted tree or attachment fails.
    */
   void attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor);
+  /** @brief Binds an immutable 32-bit image accessor whose reads include the source Trace ID. */
+  void addTraceIdMemoryAccessor(Fn_MemAccID_CB callback, const void* context);
   /**
    * @brief Resets one decoder pair without resetting the DecodeTree frontend.
    * @param channel OpenCSD transport channel used to resolve the decoder element.

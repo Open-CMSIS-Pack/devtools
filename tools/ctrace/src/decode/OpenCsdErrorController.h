@@ -55,6 +55,8 @@ public:
   void beginDataPathCall();
   /** @brief Binds the operation-local order source shared with trace callbacks. */
   void setCallbackOrderSource(std::function<std::optional<std::uint64_t>()> callbackOrderSource);
+  /** @brief Retains a frontend-detected packet error when OpenCSD supplies only a packet status. */
+  void recordError(OpenCsdErrorRecord error);
   /** @brief Classifies the response and errors from the current data-path operation. */
   Decision decide(ocsd_datapath_resp_t response) const;
 

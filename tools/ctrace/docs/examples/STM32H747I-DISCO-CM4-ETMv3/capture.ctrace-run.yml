@@ -1,0 +1,26 @@
+# Replay metadata for the archived STM32H747I-DISCO Cortex-M4 ETMv3 capture.
+# Keep the matching capture.TB.raw and InstructionTrace.axf beside this file.
+ctrace-run:
+  trace-format: formatted
+  ctrace-disable:
+  ctrace-caps:
+    - pname: CM4
+      core: CM4
+      regs:
+        - {name: ETMv3_ETMIDR, value: 0x4114f250}
+        - {name: ETMv3_ETMCCER, value: 0x18541800}
+        - {name: ETMv3_ETMCCR, value: 0x8c842000}
+        - {name: ETMv3_ETMSCR, value: 0x00020d09}
+        - {name: ETMv3_ETMSYNCFR, value: 0x00000400}
+  ctrace-images:
+    - file: InstructionTrace.axf
+      type: elf
+      pname: CM4
+  ctrace-refs:
+    - ref: CM4/instructions
+      type: etmv3
+      pname: CM4
+      stream: 0x22
+      regs:
+        - {name: ETMv3_ETMCR, value: 0x00000810}
+        - {name: ETMv3_ETMTRACEIDR, value: 0x00000022}

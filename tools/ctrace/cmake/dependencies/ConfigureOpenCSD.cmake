@@ -64,6 +64,11 @@ set(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT FALSE)
 # Apply independently so an existing ITM-patched checkout can receive later fixes.
 ctrace_apply_opencsd_patch(OpenCSD.patch)
 ctrace_apply_opencsd_patch(OpenCSD-thumb-fetch.patch)
+ctrace_apply_opencsd_patch(OpenCSD-etmv3-state.patch)
+ctrace_apply_opencsd_patch(OpenCSD-error-propagation.patch)
+ctrace_apply_opencsd_patch(OpenCSD-etm-recovery.patch)
+ctrace_apply_opencsd_patch(OpenCSD-etm-packet-validation.patch)
+ctrace_apply_opencsd_patch(OpenCSD-instruction-range-limit.patch)
 add_subdirectory(
   "${CTRACE_OPENCSD_SOURCE_DIR}"
   "${CMAKE_BINARY_DIR}/external/OpenCSD"

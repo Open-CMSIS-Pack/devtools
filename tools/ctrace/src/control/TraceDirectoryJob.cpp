@@ -155,6 +155,9 @@ void TraceDirectoryJob::run()
     throw std::runtime_error(formatMessage(MessageId::TraceDirectoryRequired));
   }
 
+  if (m_options.crc.has_value() && configFiles.size() != 1U) {
+    throw std::runtime_error(formatMessage(MessageId::EtmCrcSingleImage));
+  }
   std::set<std::string> unmatchedChannels(m_options.channels.begin(), m_options.channels.end());
   for (const auto& configFile : configFiles) {
     processConfigFile(configFile, unmatchedChannels);

@@ -129,8 +129,8 @@ private:
       return {0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, thumbBit, 0x10U, 0U, 0U, 0x20U, 0x80U};
     }
     if (protocol == Protocol::Etmv3) {
-      // A-Sync; I-Sync at 0x1000; one executed instruction.
-      return {0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, thumbBit, 0x10U, 0U, 0U, 0x84U};
+      // A-Sync; I-Sync at 0x1000; one E atom; IGNORE resolves cancellation lookahead.
+      return {0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, thumbBit, 0x10U, 0U, 0U, 0x84U, 0x66U};
     }
     // A-Sync; Trace Info; address and context at 0x1000.
     std::vector<std::uint8_t> raw = {

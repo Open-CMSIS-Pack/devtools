@@ -8,6 +8,8 @@
 #ifndef CTRACE_SRC_MODEL_TRACEEVENT_H
 #define CTRACE_SRC_MODEL_TRACEEVENT_H
 
+#include "EtmTraceEvent.h"
+
 #include "TraceRoute.h"
 #include "TraceMessages.h"
 
@@ -294,7 +296,7 @@ struct TraceByteSkip {
 using TraceEventPayload =
     std::variant<SoftwareTraceEvent, DwtDataTraceEvent, DwtAddressTraceEvent, DwtMatchTraceEvent, ExceptionTraceEvent,
                  DwtEventTraceEvent, PmuTraceEvent, PcSampleTraceEvent, LocalTimestampTraceEvent,
-                 GlobalTimestampTraceEvent, OverflowTraceEvent, SyncTraceEvent, TraceIssueEvent>;
+                 GlobalTimestampTraceEvent, OverflowTraceEvent, SyncTraceEvent, TraceIssueEvent, EtmTraceEvent>;
 
 /** @brief Describes timestamp and data-loss quality at an event. */
 struct TraceQuality {

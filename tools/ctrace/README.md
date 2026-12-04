@@ -16,6 +16,8 @@ ctrace <trace-dir> [options]
   -a, --all                 Generate all output formats
       --type <type ...>     Select event types
       --stream <id ...>     Select streams (0 for unformatted; ATB IDs 1 to 111)
+      --etm-output <mode>   ETM CSV mode: instructions (default) or packets
+      --crc <crc32>         Verify one image; eight hex digits, optional 0x
   -v, --verbose             Show detailed CLI diagnostics and run information
   -h, --help                Print command-line help
   -V, --version             Print the version
@@ -57,12 +59,13 @@ For `ctrace .trace --target Board --all`, the supported input produces:
 
 Discovery processes selected `Board.SWO.raw`, `Board.TB.raw`, and `Board.TB_<name>.raw` inputs independently,
 one after another. `--target Board` selects the solution set; `--channel` further restricts its inputs. Each input gets
-its own CSV and CTF bundle, using `<solution-set>.<channel>` as their common base name. CTF uses
+its own CSV and CTF bundle, using `<solution-set>.<channel>` as their common base name.
+Inputs with configured ETM sources add the selected mode to the CSV filename, as described below. CTF uses
 this channel-qualified name even for a single input; older `Board.ctf` bundles are neither reused nor removed.
 The [CTF profile](docs/ctf-format.md#files-and-common-structure) records the required specification alignment.
 
 Trace references use `index:` for ITM channel and DWT comparator numbers, as a scalar or array. The YAML reader
-ignores fields it does not consume. The fourth CSV column is also named `index`; its values are unchanged.
+ignores fields it does not consume. In the legacy ITM/DWT CSV schema, the fourth column is also named `index`.
 
 One optional `Board.traceanalysis.xml` collects graphical views from all eligible CTF bundles completed for that
 target in the current invocation. Each contributing bundle must retain exactly one clock domain. A multi-clock bundle
@@ -95,6 +98,74 @@ is rejected. Without a channel filter, a solution set without a supported input 
 A failure in one input leaves the remaining inputs and solution sets available for processing;
 the command returns non-zero if any input fails. This also applies when validating without output options.
 
+## Instruction trace
+
+Formatted input supports Cortex-M4 ETMv3.5 and Cortex-M7 ETMv4.0 instruction trace. Each `type: etmv3` or `type: etmv4`
+reference declares its ATB `stream`; `ctrace-caps` provides the processor's `core` and read-only identification registers.
+The decoder configuration combines disable writes and active reference writes in file order, including register masks.
+Unknown required register bits are errors. Compatible references for one stream share a decoder and retain their
+individual `packet` and `index` selectors. Trace IDs alone never select a protocol.
+
+`ctrace-images` is a flat list of `{file, type, pname}` entries, with `type: elf` or `type: hex` and paths relative to
+the trace-run file. Omit `pname` for a single processor; use explicit matching names for multiple processors.
+See the [replay examples](docs/examples/README.md) for metadata using the archived M4/M7 captures.
+
+The YAML metadata support is implemented; its validation status is recorded in the
+[instruction-trace design](docs/instruction-trace-design.md#1-status-and-scope). The CLI, CSV and missing-image behavior
+below describe the current implementation. Their CMSIS-Toolbox output changes remain pending.
+
+By default, ETM CSV reconstructs one instruction per row from declared ELF/AXF or Intel HEX code images:
+
+```bash
+ctrace .trace --target Board --channel TB --csv
+ctrace .trace --target Board --channel TB --csv --etm-output packets
+```
+
+`instructions` includes confirmed PCs, opcodes, instruction widths, execution classification, trace events and status.
+`execution=unknown` retains unavailable predicate information; it does not imply that an instruction ran.
+A source without images warns once and uses packet fallback. Unmapped code also uses packet fallback, preserving
+confirmed instructions before the gap. Invalid or unreadable declared images are errors.
+`packets` preserves protocol bytes and parser status without opening images or claiming instruction execution.
+`--etm-output` requires `--csv` or `--all`; `decoded` is not implemented. Without an output option, default-mode
+validation and decoding still run. Select ETM events with `--type etmv3` or `--type etmv4`.
+
+Qualified malformed-packet and decode-state errors reset only the affected ETM source. Confirmed instructions and
+other sources remain available; reconstruction resumes after complete source synchronization. The error still makes
+the invocation return nonzero, including when output filters hide its rows. Unsupported configurations, operational
+memory/interface errors and unrecoverable decoder failures abort that input. An incomplete ETM packet at EOF ends
+only its source with Error; healthy sources finish normally and the CLI still returns nonzero. Image gaps continue
+to use the nonfatal packet fallback above. See the
+[recovery contract](docs/instruction-trace-design.md#source-local-recovery) for the supported error families.
+
+An input with configured ETM sources produces `<set>.<channel>.instructions.csv` or `<set>.<channel>.packets.csv`.
+The schema is chosen before event filtering, including for mixed ITM/ETM input:
+
+```csv
+cycles,stream,type,packet,index,value,pc,address,execution,note
+```
+
+Packet mode replaces `execution` with `packet_size,packet_bytes`. Inputs without ETM retain the legacy filename and
+eight-column CSV schema. ETM instruction output does not include disassembly. ETM CTF is unsupported: selecting ETM
+for CTF reports an error; with `--all`, valid CSV can still complete. Excluding ETM using type or stream selection
+allows the configured ITM routes to produce CTF normally.
+
+ELF/AXF import accepts little-endian Arm ELF32 executables with file-backed executable sections at their execution
+addresses. Intel HEX import preserves its explicit address ranges. Images are owned in memory; holes remain unmapped,
+and conflicting overlaps are errors. ELF and HEX files for one processor share the same checked address map.
+Binary `.bin` images are not runtime inputs.
+
+Optional `--crc <crc32>` checks zlib-compatible CRC32 over the complete original image file, before import, using
+eight hexadecimal digits with an optional `0x` or `0X` prefix. It requires exactly one selected trace-run configuration
+and one selected image file; no image, multiple images/configurations, and `--etm-output packets` are errors.
+Use `--target` to select one configuration when needed. Event filters do not reduce the images used for decoding.
+Without `--crc`, no checksum is required or warning emitted.
+The checksum verifies the supplied file bytes, not the target's programmed memory.
+
+A complete ETMv3 packet can leave reconstruction awaiting cancellation lookahead at EOF. Confirmed instructions
+remain, the existing `eo_trace` row records the known pending state, and CLI reports nonfailing Info. A valid terminal
+ETMv4 DISCARD likewise retains the confirmed prefix and reports a nonfailing discontinuity. Neither condition is
+an incomplete protocol packet or a fabricated instruction outcome.
+
 ## Incomplete captures
 
 Formatted input accounts for payload skipped because its source ID is missing, NULL, reserved, or unconfigured,
@@ -110,7 +181,7 @@ Before synchronization, the skipped bytes cannot be classified as ITM software p
 (including exception trace), so the CSV note uses `N bytes skipped: no SYNC`.
 This accounting covers formatter skips and initial ITM synchronization, not every possible decoder-recovery loss.
 
-If a configured formatted route receives bytes but never reaches a real ITM hardware synchronization, ctrace reports
+If a configured formatted route receives bytes but never reaches usable synchronization for its protocol, ctrace reports
 an Error at end of input and exits non-zero. Completed diagnostic and decoded outputs are retained, including data
 from healthy routes. Continuing past an unassigned prefix therefore does not guarantee decodable payload.
 
@@ -183,8 +254,9 @@ The input size is measured from the retained file handle during preflight. The a
 and `..` intact.
 
 CSV diagnostic notes and default CLI wording intentionally change. Consumers that compare complete diagnostic
-strings must update those expectations. Columns, event types and filters are unchanged. Use `type` and `stream` for
-selection and `--verbose` for full diagnostic context. Internal message IDs are not additional CSV fields.
+strings must update those expectations. Legacy ITM/DWT columns, event types and filters are unchanged.
+Use `type` and `stream` for selection and `--verbose` for full diagnostic context.
+Internal message IDs are not additional CSV fields.
 See the [message-system design](docs/message-system-design.md) for catalog and parameter handling.
 
 ## Build and test
@@ -214,6 +286,12 @@ CI installs the pinned consumer and treats a missing labelled test as a
 failure. The separate versioned Trace Compass acceptance record is documented
 with the [integration tests](test/integration/README.md).
 
+ETM decoding and source-local recovery passed local macOS Release and Linux aarch64 Debug tests, including
+the Linux Babeltrace consumer gate and 100% source-line coverage. The full platform CI matrix and release
+qualification remain open. Exact counts, coverage scope and reference results
+are recorded in the
+[instruction-trace qualification status](docs/instruction-trace-design.md#62-production-qualification).
+
 Editors using `clangd` should open the devtools repository root and configure into `build`. The tool-local
 `.clangd` file points clangd at that compilation database.
 
@@ -221,6 +299,8 @@ Editors using `clangd` should open the devtools repository root and configure in
 
 - [Architecture](docs/architecture.md): supported features, runtime flow, module boundaries, dependencies, tests,
   and CI.
+- [Instruction trace](docs/instruction-trace-design.md): ETM configuration, images, CSV contracts, implementation
+  status and reference qualification.
 - [CTF profile](docs/ctf-format.md): generated CTF structure, event groups, field semantics, and Trace Compass
   representation.
 - [Constraints](docs/constraints.md): contracts that implementation changes must preserve.

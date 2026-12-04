@@ -494,23 +494,27 @@ TEST(CtraceUnitTests, testTraceIssueReporterRetainsRecoverySpansWithoutInventing
   reporter.append(sync);
 
   constexpr TraceRecoveryKind kinds[]{TraceRecoveryKind::Generic, TraceRecoveryKind::Consumed,
-                                       TraceRecoveryKind::Resumed, TraceRecoveryKind::Unresolved};
+                                       TraceRecoveryKind::Resumed, TraceRecoveryKind::Unresolved,
+                                       TraceRecoveryKind::EtmResumed, TraceRecoveryKind::EtmUnresolved};
   for (const auto kind : kinds) {
     auto event = issuePacket(TraceIssueCode::DataLoss);
-    event.index = 10U;
-    std::get<TraceIssueEvent>(event.payload).message = TraceRecovery{kind, 10U, 64U, 54U};
+    const bool etm = kind == TraceRecoveryKind::EtmResumed || kind == TraceRecoveryKind::EtmUnresolved;
+    event.index = etm ? 96U : 10U;
+    std::get<TraceIssueEvent>(event.payload).message =
+      TraceRecovery{kind, 10U, kind == TraceRecoveryKind::EtmUnresolved ? 0U : 64U, etm ? 0U : 54U};
     reporter.append(event);
   }
 
   ASSERT_EQ(diagnostics.events().size(), std::size(kinds));
   for (std::size_t index = 0U; index < std::size(kinds); ++index) {
     const auto& diagnostic = diagnostics.events()[index];
+    const bool etm = kinds[index] == TraceRecoveryKind::EtmResumed || kinds[index] == TraceRecoveryKind::EtmUnresolved;
     ASSERT_TRUE(diagnostic.rawLocation.has_value());
     EXPECT_EQ(diagnostic.rawLocation->kind, RawDiagnosticLocation::Kind::Decoder);
-    EXPECT_EQ(diagnostic.rawLocation->offset, 10U);
+    EXPECT_EQ(diagnostic.rawLocation->offset, etm ? 96U : 10U);
     EXPECT_EQ(diagnostic.rawLocation->previousSyncOffset, 2U);
     EXPECT_EQ(diagnostic.rawLocation->endOffset,
-              kinds[index] == TraceRecoveryKind::Generic ? std::nullopt : std::optional<std::uint64_t>{64U});
+              kinds[index] == TraceRecoveryKind::Generic || etm ? std::nullopt : std::optional<std::uint64_t>{64U});
     EXPECT_EQ(diagnostic.rawLocation->nextSyncOffset,
               kinds[index] == TraceRecoveryKind::Resumed ? std::optional<std::uint64_t>{64U} : std::nullopt);
   }

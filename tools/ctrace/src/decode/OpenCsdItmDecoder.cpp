@@ -164,6 +164,7 @@ private:
     OpenCsdErrorController::Decision fatalDecision;
     bool fatal = false;
     bool wait = false;
+    bool sourceEndFailure = false;
   };
 
   /** @brief Tracks progress while one memory-aligned formatter frame is consumed. */
@@ -247,15 +248,24 @@ private:
     }
   }
 
+  /** @brief Retains failure impact for operational ETM warnings as well as native errors. */
+  bool formattedErrorHasFailureImpact(const OpenCsdErrorRecord& error) const
+  {
+    return error.severity == OCSD_ERR_SEV_ERROR ||
+           (error.severity == OCSD_ERR_SEV_WARN && error.channel.has_value() &&
+            m_session->ownsRouteRecovery(*error.channel) && error.code != OCSD_OK && error.code != OCSD_ERR_MEM_NACC);
+  }
+
   /** @brief Classifies one formatted error callback as route-local or input-fatal. */
   void classifyFormattedError(FormattedOperationOutcome& outcome, const OpenCsdErrorRecord& error,
-                              std::uint64_t baseOffset) const
+                              std::uint64_t baseOffset, bool endOfTrace) const
   {
-    if (error.severity != OCSD_ERR_SEV_ERROR) {
+    if (!formattedErrorHasFailureImpact(error)) {
       return;
     }
     const auto* route = error.channel.has_value() ? m_collector.routeForChannel(*error.channel) : nullptr;
-    if (!OpenCsdErrorController::isRecoverableStreamError(error.code) || route == nullptr) {
+    const bool sourceEndError = endOfTrace && m_session->isSourceEndError(error);
+    if ((!m_session->isRecoverableError(error) && !sourceEndError) || route == nullptr) {
       if (!outcome.fatal) {
         outcome.fatalDecision.error = error;
       }
@@ -263,27 +273,31 @@ private:
       return;
     }
 
+    outcome.sourceEndFailure = outcome.sourceEndFailure || sourceEndError;
     recordFormattedFailure(outcome, *route, error.hasIndex ? error.index : baseOffset);
   }
 
   /** @brief Returns whether a callback batch contains an input-fatal decoder error. */
-  static bool hasNonRecoverableError(const OpenCsdErrorController::Decision& decision)
+  bool hasNonRecoverableError(const OpenCsdErrorController::Decision& decision, bool endOfTrace) const
   {
-    return std::any_of(decision.errors.begin(), decision.errors.end(), [](const auto& error) {
-      return error.severity == OCSD_ERR_SEV_ERROR &&
-             !OpenCsdErrorController::isRecoverableStreamError(error.code);
+    return std::any_of(decision.errors.begin(), decision.errors.end(), [this, endOfTrace](const auto& error) {
+      return formattedErrorHasFailureImpact(error) && !m_session->isRecoverableError(error) &&
+             !(endOfTrace && m_session->isSourceEndError(error));
     });
   }
 
   /** @brief Applies root response semantics after callback errors have been classified. */
-  static void classifyFormattedResponse(FormattedOperationOutcome& outcome,
-                                        const OpenCsdErrorController::Decision& decision)
+  void classifyFormattedResponse(FormattedOperationOutcome& outcome,
+                                  const OpenCsdErrorController::Decision& decision, bool endOfTrace) const
   {
+    if (outcome.sourceEndFailure && OCSD_DATA_RESP_IS_WAIT(decision.response)) {
+      outcome.fatal = true;
+    }
     const auto recoverableInvalidData =
         decision.response == OCSD_RESP_FATAL_INVALID_DATA && !outcome.fatal && !outcome.failures.empty();
     if (OCSD_DATA_RESP_IS_FATAL(decision.response) && !recoverableInvalidData) {
       outcome.fatal = true;
-      if (decision.response != OCSD_RESP_FATAL_INVALID_DATA && !hasNonRecoverableError(decision)) {
+      if (decision.response != OCSD_RESP_FATAL_INVALID_DATA && !hasNonRecoverableError(decision, endOfTrace)) {
         outcome.fatalDecision.error.reset();
         outcome.fatalDecision.errors.clear();
       }
@@ -295,15 +309,15 @@ private:
 
   /** @brief Resolves recoverable formatted errors and rejects every input-wide failure. */
   FormattedOperationOutcome classifyFormattedOperation(const OpenCsdErrorController::Decision& decision,
-                                                       std::uint64_t baseOffset) const
+                                                       std::uint64_t baseOffset, bool endOfTrace = false) const
   {
     FormattedOperationOutcome outcome;
     outcome.fatalDecision = decision;
     outcome.wait = OCSD_DATA_RESP_IS_WAIT(decision.response);
     for (const auto& error : decision.errors) {
-      classifyFormattedError(outcome, error, baseOffset);
+      classifyFormattedError(outcome, error, baseOffset, endOfTrace);
     }
-    classifyFormattedResponse(outcome, decision);
+    classifyFormattedResponse(outcome, decision, endOfTrace);
 
     const auto cutoffs = failureOffsets(outcome.failures);
     if (m_collector.transactionHasUnmatchedError(cutoffs)) {
@@ -360,7 +374,7 @@ private:
     auto item = decision;
     item.error = error;
     const auto sourceOffset = OpenCsdErrorController::errorOffset(item, baseOffset);
-    const auto isError = error.severity == OCSD_ERR_SEV_ERROR;
+    const auto isError = formattedErrorHasFailureImpact(error);
     const auto* route = error.channel.has_value() ? m_collector.routeForChannel(*error.channel) : nullptr;
     bool discontinuity = false;
     if (isError) {
@@ -434,7 +448,9 @@ private:
   void openFormattedRecoveries(const FormattedRouteFailures& failures)
   {
     for (const auto& [routeId, failure] : failures) {
-      m_formattedRecoveries.try_emplace(routeId, FormattedRecoveryState{failure.route, failure.sourceOffset});
+      if (!m_session->ownsRouteRecovery(*failure.route.traceBusId)) {
+        m_formattedRecoveries.try_emplace(routeId, FormattedRecoveryState{failure.route, failure.sourceOffset});
+      }
     }
   }
 
@@ -761,7 +777,7 @@ private:
     const auto response = invokeSessionOperation([&] { return m_session->endOfTrace(); }, m_traceIndex, 0U, nullptr,
                                                  TraceAbortPhase::EndOfTrace, true);
     const auto decision = m_errorController.decide(response);
-    const auto outcome = classifyFormattedOperation(decision, m_traceIndex);
+    const auto outcome = classifyFormattedOperation(decision, m_traceIndex, true);
     if (outcome.fatal) {
       abortFormattedDecode(outcome.fatalDecision, 0U, m_traceIndex, 0U,
                            TraceAbortPhase::EndOfTrace, true);

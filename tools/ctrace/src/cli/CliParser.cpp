@@ -21,6 +21,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -129,6 +130,51 @@ static OutputFormat selectedOutputFormat(bool csvRequested, bool ctfRequested, b
   return OutputFormat::None;
 }
 
+/** @brief Parses and validates instruction-trace-specific options. */
+class EtmCliArguments final {
+public:
+  static void read(const cxxopts::ParseResult& parsed, CliOptions& options)
+  {
+    options.etmOutputSpecified = parsed.count("etm-output") != 0U;
+    if (options.etmOutputSpecified) {
+      const auto value = parsed["etm-output"].as<std::string>();
+      if (value == "packets") {
+        options.etmOutput = EtmOutputMode::Packets;
+      } else if (value != "instructions") {
+        throw std::runtime_error(formatMessage(MessageId::CliEtmOutputInvalid, MessageStyle::Detailed, {value}));
+      }
+    }
+    if (parsed.count("crc") != 0U) {
+      options.crc = crc(parsed["crc"].as<std::string>());
+    }
+  }
+
+  static void validate(const CliOptions& options)
+  {
+    if (options.etmOutputSpecified && options.outputFormat != OutputFormat::Csv &&
+        options.outputFormat != OutputFormat::All) {
+      throw std::runtime_error(formatMessage(MessageId::CliEtmOutputRequiresCsv));
+    }
+    if (options.crc.has_value() && options.etmOutput == EtmOutputMode::Packets) {
+      throw std::runtime_error(formatMessage(MessageId::CliCrcPackets));
+    }
+  }
+
+private:
+  static std::uint32_t crc(std::string_view value)
+  {
+    if (value.size() >= 2U && value[0] == '0' && (value[1] == 'x' || value[1] == 'X')) {
+      value.remove_prefix(2U);
+    }
+    std::uint32_t result = 0U;
+    const auto parsed = std::from_chars(value.data(), value.data() + value.size(), result, 16);
+    if (value.size() != 8U || parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size()) {
+      throw std::runtime_error(formatMessage(MessageId::CliCrcInvalid));
+    }
+    return result;
+  }
+};
+
 /** @brief Registers the complete ctrace command-line grammar. */
 static void configureCliParser(cxxopts::Options& parser)
 {
@@ -141,6 +187,10 @@ static void configureCliParser(cxxopts::Options& parser)
       ("csv", "Generate only CSV output")
       ("ctf", "Generate only CTF / Trace Compass XML output")
       ("a,all", "Generate CSV and CTF / XML output")
+      ("etm-output", "ETM CSV mode: instructions (default) or packets (no image)",
+       cxxopts::value<std::string>(), "mode")
+      ("crc", "Verify one image CRC32 (eight hexadecimal digits, optional 0x)",
+       cxxopts::value<std::string>(), "value")
       ("type", "Filter output for specific packet types (default: all)",
        cxxopts::value<SelectionValues>(), "sel [...]")
       ("stream", "Filter output for specific streams (default: all)",
@@ -211,6 +261,7 @@ static CliOptions parseCliArgs(const std::vector<std::string>& arguments)
 
   options.outputFormat =
       selectedOutputFormat(parsed.count("csv") != 0U, parsed.count("ctf") != 0U, parsed.count("all") != 0U);
+  EtmCliArguments::read(parsed, options);
   return options;
 }
 
@@ -233,6 +284,7 @@ static void validateCliOptions(const CliOptions& options)
   if (options.version) {
     return;
   }
+  EtmCliArguments::validate(options);
   if (!options.traceDir.has_value()) {
     throw std::runtime_error(formatMessage(MessageId::SpecifyTraceDirectory));
   }
