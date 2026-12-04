@@ -4,6 +4,8 @@
 
 set(CTRACE_MODEL_HEADER_FILES
   model/CoreSightFormatter.h
+  model/EtmTraceConfig.h
+  model/EtmTraceEvent.h
   model/DiagnosticMessages.h
   model/MessageCatalog.inc
   model/Messages.h
@@ -35,6 +37,10 @@ set(CTRACE_DECODE_HEADER_FILES
   decode/CortexMPostDecoder.h
   decode/CortexMStreamDecoder.h
   decode/DecodePipeline.h
+  decode/EtmRecordStore.h
+  decode/EtmTraceDecoder.h
+  decode/EtmRecordMapper.h
+  decode/EtmInstructionDecoder.h
   decode/DwtPacketDecoder.h
   decode/OpenCsdErrorController.h
   decode/OpenCsdFormattedItmSession.h
@@ -143,10 +149,22 @@ target_link_libraries(ctrace-diagnostics PUBLIC
   ctrace::model
 )
 
+add_library(ctrace-image STATIC
+  image/CodeImageProvider.h
+  image/CodeImageProvider.cpp
+)
+add_library(ctrace::image ALIAS ctrace-image)
+target_link_libraries(ctrace-image PRIVATE ctrace::model)
+target_include_directories(ctrace-image PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/image")
+
 add_library(ctrace-decode STATIC
   decode/CortexMPostDecoder.cpp
   decode/CortexMStreamDecoder.cpp
   decode/DecodePipeline.cpp
+  decode/EtmRecordStore.cpp
+  decode/EtmTraceDecoder.cpp
+  decode/EtmRecordMapper.cpp
+  decode/EtmInstructionDecoder.cpp
   decode/DwtPacketDecoder.cpp
   decode/OpenCsdErrorController.cpp
   decode/OpenCsdFormattedItmSession.cpp
@@ -165,6 +183,8 @@ target_include_directories(ctrace-decode PUBLIC
 target_link_libraries(ctrace-decode PUBLIC
   ctrace::model
   ctrace::opencsd
+  ctrace::diagnostics
+  ctrace::image
 )
 
 add_library(ctrace-output STATIC

@@ -14,15 +14,20 @@ CoreSight input and the decisions behind the current structure.
 backend-independent semantic events. Output backends consume these events to create CSV or CTF artifacts.
 
 The current profile supports unformatted ITM byte streams from SWO or explicitly declared TB input, and
-memory-aligned formatted CoreSight input carrying ITM and DWT packets. Each configured ITM route supports the public
+memory-aligned formatted CoreSight input carrying ITM/DWT and instruction trace from Cortex-M4 ETMv3.5 or
+Cortex-M7 ETMv4.0 sources. Each configured ITM route supports the public
 event selections `itm`, `dwt`, `event`, `pmu`, `exception`, `pcsample`, `global_ts`, `overflow`, and `error`.
 Backend-specific representations are documented in the [CTF profile](ctf-format.md), not in the decoder contract.
 PC sampling accepts a four-byte PC or the one-byte status markers `0x00` (`CPU Sleeping`) and Armv8-M `0xff`
 (`Trace prohibited`). Status markers preserve route, timestamp, and sample quality without a PC address.
+ETM adds the `etmv3` and `etmv4` selectors, image-backed instruction CSV and image-free packet CSV.
+The [instruction-trace specification](instruction-trace-design.md) records its configuration, execution classification,
+completion contract and qualification status. ETM CTF, PTM and ETE are outside the supported ctrace profile.
 
 Every selected SWO, TB, and named-TB raw input is processed independently and sequentially for each selected trace-run
-configuration. Formatted input distributes bytes to configured ITM routes by Trace Bus ID; unformatted input uses
-one synthetic route. Other protocols require explicit decoder integration, not guesses based on observed IDs.
+configuration. Formatted input distributes bytes to explicitly configured ITM or ETM routes by Trace Bus ID;
+unformatted input uses one synthetic route. Other protocols require explicit decoder integration,
+not guesses based on observed IDs.
 Deferred inputs and decoders are tracked in the [TODO list](todo.md).
 
 The architecture separates protocol decoding, semantic interpretation, and output generation. This keeps output
@@ -34,7 +39,7 @@ formats independent of OpenCSD and allows another raw trace channel to reuse the
 The [README](../README.md#trace-directory) describes how configuration, raw inputs, and generated outputs are grouped
 by solution-set and channel names. The following path runs once per input, with fresh decoder and output state.
 
-The main in-memory path is:
+The existing ITM/DWT path is:
 
 ```text
 command line + trace-run YAML + selected SWO/TB raw file
@@ -71,6 +76,11 @@ The `TraceEvent` boundary is the central design point. Before it, code handles b
 recovery, and Cortex-M state. After it, code sees backend-independent events in semantic callback order,
 without depending on OpenCSD types.
 
+ETM shares the formatted DecodeTree and output boundary. Its parallel path is `EtmTraceDecoder` → owned records
+from `EtmRecordMapper` → confirmed per-source `EtmRecordStore` spools → `EtmInstructionDecoder` → `TraceEvent`.
+Packet mode replays the packet records directly. This path retains data until confirmation and output assembly;
+it does not pass ETM elements through the ITM/DWT post-decoder shown above.
+
 Formatter-skipped payload and initial ITM synchronization skips follow a separate `TraceByteSkip` path from the
 OpenCSD adapter through `DecodePipeline` directly to `TraceEventSink::appendByteSkip` and `DecodeConsumers`. These
 input annotations bypass route-local Cortex-M interpretation: they carry an observed ID, if known, but no decoded
@@ -104,17 +114,22 @@ One `DecodePipeline` is created for each raw file. It owns the OpenCSD adapter a
 protocol, formatter, timestamp, and DWT state survive arbitrary file-read boundaries. `RawFileReader` owns a single
 64 KiB buffer; each `RawByteView` borrows that buffer only for the synchronous `DecodePipeline::push` call. Calling
 `DecodePipeline::finish` flushes both the OpenCSD and Cortex-M layers before the pipeline is destroyed.
+For configured ETM sources, `FileDecodeJob` also owns an `EtmTraceDecoder` beside that pipeline. It prepares the
+processor-local code providers first and installs ETM decoders through the same formatted session. After normal
+completion or an abort, it replays confirmed ETM output before finalizing consumers and the global abort marker.
 
 Both input formats use the same `OpenCSD DecodeTree` ownership boundary. `SINGLE` connects one synthetic, no-ATB-ID
-route to one ITM decoder. `FRAME_FORMATTED` owns the frame deformatter and one route-bound ITM decoder for each
-configured Trace Bus ID. Ctrace creates and feeds one tree at a time because OpenCSD's alternate logger and live-tree
+route to one ITM decoder. `FRAME_FORMATTED` owns the frame deformatter and the ITM or ETM decoder selected by each
+configured source. Ctrace creates and feeds one tree at a time because OpenCSD's alternate logger and live-tree
 registry use process-global state; the session restores the previously installed logger when it is destroyed. Each
 file job finishes and releases its decoder before the next input starts. Route IDs and clocks remain local to that
 input, so files can reuse Trace Bus IDs without sharing decoder state or output streams.
 
 Ownership is deliberately split by responsibility while preserving one enclosing lifetime: `OpenCsdTreeSession`
 owns the tree and configured decoder components. For formatted input, `OpenCsdFormattedItmSession` additionally owns
-the route adapters, packet/frame monitors, and captured callback errors installed in that tree. For SINGLE input,
+the ITM route adapters, packet/frame monitors, and captured callback errors installed in that tree.
+`EtmTraceDecoder` owns the ETM monitors, per-source reconstruction state and record stores; it and its image providers
+outlive the tree and all installed callbacks. For SINGLE input,
 the decoder implementation owns the packet collector and error controller that `OpenCsdItmSession` connects
 directly. Members are ordered so the tree is destroyed first, before any callback target or diagnostic state it can
 reference. This keeps format-specific feed and recovery policy out of the low-level tree wrapper without weakening
@@ -125,8 +140,38 @@ the same `TraceEventSink` while keeping route-specific timestamp and DWT state a
 resolution are emitted independently per route. The sink observes semantic emission order, not a global raw-input or
 chronological order across routes.
 
-There is no application-wide event queue. `DecodeConsumers` forwards each event synchronously to the output
-lifecycle and issue reporter.
+There is no application-wide event queue. `DecodeConsumers` forwards each emitted event synchronously to the output
+lifecycle and issue reporter. ETM's retained records belong to individual source stores, with bounded memory and
+temporary-file spill, rather than a shared timeline across sources.
+
+### Instruction reconstruction
+
+`CodeImageProvider` in `src/image` imports checked ELF32/AXF executable sections or Intel HEX ranges into owned,
+immutable bytes at execution addresses. Each provider belongs to one `pname`; a shared OpenCSD memory callback
+selects it by the requesting Trace ID. The callback returns the actual contiguous byte count and leaves holes
+unmapped. OpenCSD's memory cache is disabled because its full-block requirement suppresses short reads at image
+boundaries. The owned provider already supplies memory-backed reads. No ELFIO dependency or image padding is used.
+
+`EtmRecordMapper` copies raw packet and generic element fields into backend-independent `EtmTraceEvent` values,
+including packet bytes, validity and normalized Cortex-M exceptions. No display-string parsing or retained OpenCSD
+pointers cross this boundary. Per-operation stores stage callbacks until `EtmTraceDecoder::completeOperation`
+has inspected packet and decoder failures. Only accepted callbacks enter the permanent stores; packet status and
+confirmed generic prefixes are merged in source order even when a later callback fails.
+
+Instruction output uses confirmed generic ranges. The dependency patches preserve ETMv3 cancellation lookahead
+and expose pending state at EOT; a normal end never promotes unresolved ranges or exception returns. Fatal-input
+completion replays the confirmed stores without asking OpenCSD to synthesize an EOT. Raw packet stores retain
+complete packets independently of reconstruction confirmation.
+
+During replay, `EtmInstructionDecoder` validates a whole range against its image before emitting any PC from it,
+then expands instructions incrementally and classifies execution using Thumb/IT state and protocol evidence.
+Replay groups generic rows and fallback packets by their source-local decoder origin, avoiding duplicated
+packet rows when several ranges share one packet. The default 256 KiB limit applies to each record store;
+spooling and streaming expansion keep memory bounded independently of capture length. Deterministic replay
+preserves each source's order without claiming chronological correlation between independent sources.
+Replay and cleanup preserve the first failure while still processing other sources and closing both stores.
+Secondary close failures produce source-attributed Errors; a failing diagnostic writer does not replace the
+primary exception or stop cleanup of remaining sources.
 
 ## Recovery after damaged trace
 
@@ -144,7 +189,7 @@ Info immediately before that sync, not a semantic warning or a manufactured sync
 interval suppresses duplicate initial-loss accounting. The input annotation retains the observed ID and bypasses
 output filters. This path covers initial formatted synchronization, not general SWO or malformed-packet recovery.
 
-Recoverable OpenCSD packet errors establish a discontinuity on the affected route at the reported raw-file offset.
+Recoverable ITM packet errors establish a discontinuity on the affected route at the reported raw-file offset.
 Callbacks before that offset are retained. Route-aware transaction buffering discards callbacks from the failing
 route at or after it while retaining callbacks from other routes in their original order. Error callbacks only
 capture a stable batch; rollback and reset decisions happen after the synchronous OpenCSD operation returns.
@@ -171,6 +216,27 @@ or an unsuccessful bounded wait/flush operation aborts the current raw-file job.
 retains committed CSV rows with a global abort record, but removes the incomplete CTF bundle. Only completed bundles
 contribute to target-level XML.
 
+ETM source-local recovery reuses the formatted pump's consumed-byte accounting, targeted reset and bounded flush.
+The session delegates error qualification to `EtmTraceDecoder`, which considers the supported profile, configuration,
+packet status and EOT phase. It retains other sources and the affected source's confirmed prefix, then resets that
+source's parser/full decoder and classifier state. ETM owns its synchronization and recovery interval; the ITM
+collector must not wait for an ITM sync on an ETM route. A recovery boundary enters replay as `no_sync`, so Thumb/IT
+state cannot cross the loss. Reconstruction resumes only after complete source synchronization: usable I-Sync for M4,
+or TRACE_INFO plus usable address/context for M7, following A-Sync. The original Error impact remains even after
+resumption. The precise supported error families are listed in the
+[instruction-trace recovery contract](instruction-trace-design.md#source-local-recovery).
+
+Native warnings for operational ETM failures also have failing impact; an unqualified warning or hard fatal response
+cannot be hidden by a recoverable error from the same operation. A confirmed incomplete EOT packet produces a local
+terminal Error: discard that source's EOT generics, retain its confirmed prefix and status, and finish healthy ETM/ITM
+sources without a global abort marker. There is no reset at EOF. The adapter qualifies only its exact synthetic
+diagnostic and matching source/index; WAIT, unknown/configuration/API errors or hard fatal responses still abort.
+An unsuccessful reset also aborts the input. Image gaps retain the separate nonfatal packet-fallback behavior and
+can resume reconstruction when code and decoder state are available. ETM tracks initial usable synchronization
+separately from alignment and from later loss. A valid terminal DISCARD is a nonfailing discontinuity;
+known pending ETMv3 state is reported through `eo_trace` plus nonfailing CLI Info. Neither is diagnosed as failure
+to reach initial synchronization.
+
 ## OpenCSD diagnostic callbacks
 
 The callbacks remain complementary; no single callback reports every damaged-input condition.
@@ -179,7 +245,7 @@ The callbacks remain complementary; no single callback reports every damaged-inp
 | --- | --- |
 | `LogError` | Native code, severity, message, optional index and source ID. |
 | `RawPacketDataMon` | Hardware SYNC, overflow, NOTSYNC, malformed packets, and incomplete EOT packets. |
-| `TraceElemIn` | ITM software, DWT, and timestamp semantics. |
+| `TraceElemIn` | ITM/DWT semantics and ETM instruction ranges, context, exceptions and terminal state. |
 | `TraceRawFrameIn` | Route attribution and accounting for unassigned, NULL, reserved, or unconfigured source IDs. |
 | Root response and consumed count | Continue/wait/fatal handling, progress validation, and warning fallback. |
 
@@ -204,8 +270,8 @@ for formatted ITM payload. Formatted preview bytes need not be contiguous in the
 The current ITM decoder and formatter do not emit `LogMessage` diagnostics or
 warning-only root responses themselves. The latter are handled defensively.
 `LogMessage` is not promoted into protocol errors: it has no packet index or
-source-ID contract and cannot justify resetting a decoder. Unsupported generic
-trace families remain outside this ITM-only profile. Existing SYNC, overflow,
+source-ID contract and cannot justify resetting a decoder. The ITM and ETM adapters each accept only
+the generic families defined by their supported profile. Existing SYNC, overflow,
 NOTSYNC, and EOT reporting is not duplicated by extra callback hooks.
 
 Formatted recovery diagnostics distinguish later synchronization from no SYNC before EOT. Compact text reports
@@ -228,8 +294,12 @@ byte. Packet rollback remains separate from the fatal-input output policy descri
    [`OpenCsdTreeSession.cpp`](../src/decode/OpenCsdTreeSession.cpp), and
    [`CortexMStreamDecoder.cpp`](../src/decode/CortexMStreamDecoder.cpp) for the tree, protocol, and semantic decode
    representations.
-5. Use [`TraceEvent.h`](../src/model/TraceEvent.h) as the semantic contract between decoding and all consumers.
-6. Finish with [`DecodeConsumers.cpp`](../src/control/DecodeConsumers.cpp) and
+5. For ETM, follow [`EtmTraceDecoder.cpp`](../src/decode/EtmTraceDecoder.cpp),
+   [`EtmRecordMapper.cpp`](../src/decode/EtmRecordMapper.cpp),
+   [`EtmInstructionDecoder.cpp`](../src/decode/EtmInstructionDecoder.cpp) and
+   [`CodeImageProvider.cpp`](../src/image/CodeImageProvider.cpp) for confirmation, owned records and code reconstruction.
+6. Use [`TraceEvent.h`](../src/model/TraceEvent.h) as the semantic contract between decoding and all consumers.
+7. Finish with [`DecodeConsumers.cpp`](../src/control/DecodeConsumers.cpp) and
    [`TraceOutputLifecycle.cpp`](../src/output/TraceOutputLifecycle.cpp), then inspect either the CSV or CTF backend.
 
 This path follows one trace file through the system without requiring the build-target graph or every backend detail
@@ -268,12 +338,13 @@ output modules consume these normalized values instead of navigating YAML nodes 
 | Module | Responsibility |
 | --- | --- |
 | `src/decode` | Raw-byte decoder interface, OpenCSD integration, packet recovery, timestamps, and Cortex-M semantics |
+| `src/image` | Checked code-image import, optional whole-file CRC32 and processor-local immutable byte ranges |
 | `src/model` | Backend-independent event types, quality information, and event selection |
 
 OpenCSD is isolated behind adapter classes in `src/decode`. OpenCSD-specific elements do not escape into the output
-modules. The post-decoder maps them to `TraceEvent` variants such as software trace, DWT data, exceptions, timestamps,
-overflow, and trace issues. `TraceSelection` owns the stable public type names and maps semantic events onto that
-release-facing set.
+modules. The post-decoder and ETM mapper produce `TraceEvent` variants such as software trace, DWT data, exceptions,
+timestamps, overflow, trace issues and owned ETM records. `TraceSelection` owns the stable public type names and
+maps semantic events onto that release-facing set.
 
 Each event retains a normalized route identity and can retain its raw index, architectural Trace Bus ID, timestamp,
 and quality state. The private route ID distinguishes even routes without an ATB ID; it is never exposed as a public
@@ -295,12 +366,17 @@ route or assigned an invented clock for output convenience.
 Output requirements are evaluated per backend and selected route. For example, missing CTF-specific metadata on an
 active route may disable CTF while an independent CSV output remains valid; metadata on a route excluded by the
 stream filter is not required. `--all` therefore does not make the backends share failure state unnecessarily.
+Selected ETM routes disable CTF with an unsupported-profile error. When type or stream selection excludes ETM,
+the output plan passes those exact route identities to the CTF backend so their records and route-local diagnostics
+can be skipped without creating unsupported streams. Unknown routes and mismatched identities still fail validation.
 
 Each input writes separate `<set>.<channel>.csv` and `<set>.<channel>.ctf` artifacts. One optional
 `<set>.traceanalysis.xml` describes the target's eligible completed bundles. CTF always uses the channel-qualified
 path, including single-input runs; existing `<set>.ctf` bundles and old per-channel XML files are not migrated or
 removed. The [CTF profile](ctf-format.md#files-and-common-structure)
 records this intentional difference from the published bundle path.
+Inputs with configured ETM sources instead use `<set>.<channel>.<etm-mode>.csv` and a fixed mode-specific schema,
+chosen before type/stream selection. Mixed ITM/ETM rows share this schema; inputs without ETM keep the legacy CSV.
 
 CSV writes one combined file per input in sink callback order. `CtfBundleOutput` owns a bundle-local metadata model and
 lazily creates a stream writer for each formatted route that emits selected events. Representation changes stay in
@@ -416,7 +492,10 @@ does not provide equivalent access: its installed headers omit the ITM configura
 decoder callbacks, and its C API exposes only the last structured error rather than all errors from one data-path
 operation. Moving the adapter to the public API therefore also requires resolving these two gaps.
 
-A known decoder defect and its proposed upstream fix are recorded in the [OpenCSD issue notes](opencsd-issues.md).
+The local ITM, Thumb-fetch, ETMv3 state, error-propagation, ETM recovery, packet-validation and range-limit patches
+and remaining interface limitations
+are recorded in the [OpenCSD issue notes](opencsd-issues.md). Dependency tests of shared PTM/ETE paths do not extend
+ctrace's supported profile.
 
 ## Extension points
 
@@ -449,7 +528,7 @@ Executable-level coverage and fixture ownership are documented next to the
 
 ## Build and CI structure
 
-The source tree has seven static library targets: `ctrace-model`, `ctrace-cli`, `ctrace-trace-run`,
+The source tree has eight static library targets: `ctrace-model`, `ctrace-image`, `ctrace-cli`, `ctrace-trace-run`,
 `ctrace-diagnostics`, `ctrace-decode`, `ctrace-output`, and `ctrace-control`. Their `ctrace::` aliases expose the
 shorter module names inside CMake. The common `ctracelib` OBJECT target contains `CtraceMain`; the executable adds only the
 platform trampoline and manifest where required. Dependencies form a directed, cycle-free graph with `control` as
@@ -464,6 +543,12 @@ source-line coverage for `tools/ctrace/src`; branch coverage is retained for rev
 versioned manual Trace Compass Server/TSP acceptance record is documented beside the
 [integration tests](../test/integration/README.md).
 The release version compiled into the executable is derived from the same tag.
+Local macOS Release and Linux aarch64 GCC 13.3.0 Debug validation now pass, including the Linux Babeltrace gate
+and 100% source-line coverage (9,585/9,585), including source-local ETM recovery and EOF isolation.
+Branch coverage remains separate.
+The full platform CI matrix and release qualification remain open. Exact test counts and M4/M7 reference comparisons
+are recorded in the
+[instruction-trace qualification status](instruction-trace-design.md#62-production-qualification).
 
 `scripts/package-release.sh` packages the five platform binaries, the devtools license, third-party notices, and
 dependency licenses into `ctrace.zip`. Its `SHA256SUMS` file covers the packaged binaries and license/notice files;

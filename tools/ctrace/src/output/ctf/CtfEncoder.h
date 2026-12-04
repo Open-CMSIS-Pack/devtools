@@ -33,6 +33,8 @@ struct CtfEncoderConfig {
   TraceSelection selection;
   DiagnosticSink* diagnostics = nullptr;
   std::vector<TraceRouteIdentity> routes;
+  /** @brief Explicitly excluded ETM routes; unknown routes still require normal stream validation. */
+  std::vector<TraceRouteIdentity> excludedEtmRoutes = {};
 };
 
 /** @brief Encodes semantic trace events into lazy route-specific CTF streams and one metadata set. */
@@ -82,6 +84,8 @@ private:
   CtfStreamWriter& streamWriter(const TraceRouteIdentity& route);
   /** @brief Tests whether one event can create selected CTF output. */
   bool activatesStream(const TraceEvent& event, bool selected) const;
+  /** @brief Recognizes an excluded ETM route while rejecting a changed route identity. */
+  bool excludesEtmRoute(const TraceRouteIdentity& route) const;
   /** @brief Emits the legacy stream-local bootstrap exactly once. */
   void bootstrapRoute(const TraceRouteIdentity& route);
   /** @brief Writes metadata that matches the completed binary stream. */

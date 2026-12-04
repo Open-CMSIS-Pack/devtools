@@ -8,6 +8,7 @@
 #ifndef CTRACE_SRC_TRACERUN_CTRACERUNMETA_H
 #define CTRACE_SRC_TRACERUN_CTRACERUNMETA_H
 
+#include "EtmTraceConfig.h"
 #include "TraceRoute.h"
 
 #include <cstdint>
@@ -32,6 +33,10 @@ struct CtraceRunSourceMeta {
   std::optional<std::string> addressError;
   std::optional<std::string> dataTypeError;
   std::optional<std::string> dataSizeError;
+  // Retain the setting and its complete loopback selectors without expanding ETM references.
+  std::string ref;
+  std::vector<std::string> packets;
+  std::vector<std::uint32_t> indices;
 };
 
 /** @brief Describes one non-fatal inconsistency between ctrace-setup and ctrace-refs. */
@@ -40,7 +45,7 @@ struct CtraceRunWarning {
   std::vector<std::pair<std::string, std::string>> context;
 };
 
-/** @brief Describes one normalized ITM route and its processor metadata. */
+/** @brief Describes one normalized ITM or ETM route and its processor metadata. */
 struct CtraceRunRoute {
   TraceRouteIdentity identity;
   std::optional<std::string> processorName;
@@ -49,6 +54,8 @@ struct CtraceRunRoute {
   std::uint32_t timestampPrescaler = 1U;
   std::optional<std::uint32_t> itmEnableMask;
   std::vector<CtraceRunSourceMeta> sources;
+  // Absent for ITM/DWT. ETM owns its decoder configuration per ATB source.
+  std::optional<EtmDecoderConfig> etmDecoder;
 };
 
 /** @brief Provides validated trace-run metadata consumed by decoding and output. */
@@ -78,6 +85,8 @@ public:
   const std::vector<CtraceRunRoute>& routes() const;
   /** @brief Returns non-fatal inconsistencies ignored during normalization. */
   const std::vector<CtraceRunWarning>& warnings() const;
+  /** @brief Returns image declarations without opening files or selecting an image format. */
+  const std::vector<TraceCodeImage>& images() const;
 
 private:
   /** @brief Restricts construction to normalized instances returned by fromConfig(). */
@@ -87,6 +96,7 @@ private:
   std::optional<TraceRunFormat> m_traceFormat;
   std::vector<CtraceRunRoute> m_routes;
   std::vector<CtraceRunWarning> m_warnings;
+  std::vector<TraceCodeImage> m_images;
 };
 
 #endif // CTRACE_SRC_TRACERUN_CTRACERUNMETA_H

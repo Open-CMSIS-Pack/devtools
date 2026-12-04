@@ -17,6 +17,11 @@
 #include "DecodePipeline.h"
 #include "DiagnosticSink.h"
 #include "OpenCsdItmDecoder.h"
+#include "OpenCsdFormattedItmSession.h"
+#include "OpenCsdPacketCollector.h"
+#include "OpenCsdErrorController.h"
+#include "EtmTraceDecoder.h"
+#include "CodeImageProvider.h"
 #include "OutputRequirements.h"
 #include "ProductInfo.h"
 #include "RawDiagnosticSink.h"
@@ -62,6 +67,9 @@ public:
   /** @brief Returns the next raw byte chunk. */
   ReadResult read()
   {
+    if (m_eof && m_remaining.has_value() && *m_remaining != 0U) {
+      throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputReadFailed, m_path.string()));
+    }
     if (m_eof || m_remaining == 0U) {
       return {{}, true};
     }
@@ -79,7 +87,7 @@ public:
       }
       return {{m_buffer.data(), static_cast<std::size_t>(readBytes)}, false};
     }
-    if (m_stream.bad()) {
+    if (m_stream.bad() || (m_remaining.has_value() && *m_remaining != 0U)) {
       throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputReadFailed, m_path.string()));
     }
     m_eof = true;
@@ -166,6 +174,7 @@ static TraceOutputRequest outputRequest(const CliOptions& options)
       options.outputFormat == OutputFormat::Csv || options.outputFormat == OutputFormat::All,
       options.outputFormat == OutputFormat::Ctf || options.outputFormat == OutputFormat::All,
       options.selection,
+      options.etmOutput,
   };
 }
 
@@ -185,7 +194,8 @@ static ConfiguredOutputs createConfiguredOutputs(const TraceOutputPlan& outputPl
     outputs.backends.push_back(std::move(ctf));
   }
   if (outputPlan.csv.has_value()) {
-    outputs.backends.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection));
+    outputs.backends.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection,
+                                                              outputPlan.csv->etmMode));
   }
   return outputs;
 }
@@ -234,6 +244,9 @@ static void reportRawInput(const TraceRunInputDescriptor& input, DiagnosticSink&
 static void reportTimestampPrescalers(const CtraceRunMeta& meta, DiagnosticSink& diagnostics)
 {
   for (const auto& route : meta.routes()) {
+    if (route.etmDecoder.has_value()) {
+      continue;
+    }
     std::vector<std::pair<std::string, std::string>> context;
     context.emplace_back("value", std::to_string(route.timestampPrescaler));
     if (route.identity.traceBusId.has_value()) {
@@ -276,7 +289,7 @@ createDecodePipeline(const std::vector<CortexMDecodeRoute>& routes, OpenCsdItmIn
 
 /** @brief Streams one preflighted raw input through its configured decode pipeline. */
 static DecodeResult decodeRawInput(const std::filesystem::path& path, std::istream& stream, DecodePipeline& pipeline,
-                                  std::optional<std::uint64_t> byteLimit)
+                                  std::optional<std::uint64_t> byteLimit, std::uint64_t& processed)
 {
   RawFileReader input(path, stream, byteLimit);
   while (true) {
@@ -285,6 +298,7 @@ static DecodeResult decodeRawInput(const std::filesystem::path& path, std::istre
       break;
     }
     pipeline.push(read.bytes);
+    processed += read.bytes.size;
   }
   return pipeline.finish();
 }
@@ -305,6 +319,61 @@ FileDecodeJob::FileDecodeJob(CliOptions options, TraceRunInputDescriptor input, 
 {
 }
 
+std::vector<EtmDecodeSource> FileDecodeJob::prepareEtmSources() const
+{
+  const auto& metadata = m_input.metadata();
+  const auto directory = std::filesystem::path(metadata.configPath()).parent_path();
+  std::map<std::optional<std::string>, std::vector<const TraceCodeImage*>> selected;
+  for (const auto& route : metadata.routes()) {
+    if (!route.etmDecoder.has_value()) {
+      continue;
+    }
+    if (selected.find(route.processorName) != selected.end()) {
+      continue;
+    }
+    auto& files = selected[route.processorName];
+    for (const auto& image : metadata.images()) {
+      if (image.processorName == route.processorName) {
+        files.push_back(&image);
+      }
+    }
+  }
+  std::map<std::optional<std::string>, std::shared_ptr<const CodeImageProvider>> images;
+  if (m_options.etmOutput == EtmOutputMode::Instructions) {
+    std::size_t fileCount = 0U;
+    for (const auto& entry : selected) {
+      fileCount += entry.second.size();
+    }
+    if (m_options.crc.has_value() && fileCount != 1U) {
+      throw std::runtime_error(formatMessage(MessageId::EtmCrcSingleImage));
+    }
+    for (const auto& entry : selected) {
+      if (entry.second.empty()) {
+        continue;
+      }
+      auto image = std::make_shared<CodeImageProvider>();
+      for (const auto* file : entry.second) {
+        const auto format = file->type == "elf" ? CodeImageFormat::Elf : CodeImageFormat::IntelHex;
+        image->load(directory / file->file, format, m_options.crc);
+      }
+      images.emplace(entry.first, std::move(image));
+    }
+  }
+  std::vector<EtmDecodeSource> sources;
+  for (const auto& route : metadata.routes()) {
+    if (!route.etmDecoder.has_value()) {
+      continue;
+    }
+    std::shared_ptr<const CodeImageProvider> image;
+    const auto found = images.find(route.processorName);
+    if (found != images.end()) {
+      image = found->second;
+    }
+    sources.push_back({route.identity, route.processorName, *route.etmDecoder, std::move(image)});
+  }
+  return sources;
+}
+
 std::optional<CtfMetadataModel> FileDecodeJob::run()
 {
   RawDiagnosticSink diagnostics(m_diagnostics, m_input.format() == TraceRunFormat::Formatted, m_input.size());
@@ -315,6 +384,7 @@ std::optional<CtfMetadataModel> FileDecodeJob::run()
   if (outputPlan.hasRequestedOutputs() && !outputPlan.hasEnabledOutputs()) {
     return std::nullopt;
   }
+  auto etmSources = prepareEtmSources();
   reportRawInput(m_input, diagnostics);
   reportTraceRunMeta(ctraceRunMeta, diagnostics);
   auto outputs = createConfiguredOutputs(outputPlan, diagnostics);
@@ -328,12 +398,49 @@ std::optional<CtfMetadataModel> FileDecodeJob::run()
   const auto byteLimit = formatted ? std::optional<std::uint64_t>{tail.rawOffset} : std::nullopt;
   DecodeResult decode;
   std::optional<TraceDecodeAbort> decodeAbort;
+  std::uint64_t processed = 0U;
+  std::unique_ptr<EtmTraceDecoder> etm;
+  if (!etmSources.empty()) {
+    etm = std::make_unique<EtmTraceDecoder>(std::move(etmSources), m_options.etmOutput, consumers, diagnostics);
+  }
   try {
-    auto pipeline = createDecodePipeline(routes, inputMode, consumers, m_sessionFactory, diagnostics);
-    decode = decodeRawInput(m_input.path(), m_input.stream(), *pipeline, byteLimit);
+    auto sessionFactory = m_sessionFactory;
+    if (etm && !sessionFactory) {
+      std::vector<TraceRouteIdentity> identities;
+      for (const auto& route : routes) {
+        identities.push_back(route.identity);
+      }
+      sessionFactory = [identities = std::move(identities), &etm, &consumers, &diagnostics]
+          (OpenCsdPacketCollector& collector, OpenCsdErrorController& errors) {
+        return std::make_unique<OpenCsdFormattedItmSession>(identities, collector, errors, collector,
+            [&diagnostics](std::uint8_t id, ocsd_trc_index_t) {
+              diagnostics.report({DiagnosticSink::Severity::Warning,
+                  formatMessage(MessageId::SkippingUnsupportedTraceSource), {{"stream", std::to_string(id)}}});
+            }, [&consumers](const TraceByteSkip& skipped) { consumers.appendByteSkip(skipped); }, etm.get());
+      };
+    }
+    auto pipeline = createDecodePipeline(routes, inputMode, consumers, sessionFactory, diagnostics);
+    decode = decodeRawInput(m_input.path(), m_input.stream(), *pipeline, byteLimit, processed);
   } catch (const OpenCsdFatalError& error) {
     decodeAbort = TraceDecodeAbort{error.bytesProcessed(), error.message()};
     decode.bytesIn = error.bytesProcessed();
+  } catch (const std::exception& error) {
+    if (!etm) {
+      throw;
+    }
+    decodeAbort = TraceDecodeAbort{processed, TraceOpaqueMessage{error.what()}};
+    decode.bytesIn = processed;
+  }
+  if (etm) {
+    try {
+      etm->finish(!decodeAbort.has_value());
+    } catch (const std::exception& error) {
+      if (!decodeAbort.has_value()) {
+        decodeAbort = TraceDecodeAbort{decode.bytesIn, TraceOpaqueMessage{error.what()}};
+      } else {
+        diagnostics.report({DiagnosticSink::Severity::Error, error.what()});
+      }
+    }
   }
   if (!tail.bytes.empty()) {
     consumers.appendRawTailDiagnostic(tail);

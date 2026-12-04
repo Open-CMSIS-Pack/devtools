@@ -733,3 +733,92 @@ TEST(CtraceUnitTests, testOutputRequirementsRejectsInputWithoutArtifactName)
   EXPECT_THROW((void)planTraceOutputs(outputRequest(true, false), {}, CtraceRunMeta::fromConfig({}), diagnostics),
                std::runtime_error);
 }
+
+/** @brief Creates one processor with distinct ITM and ETM ATB sources. */
+class EtmOutputPlanFixture final {
+public:
+  static TraceRunConfig config(EtmCore core = EtmCore::CortexM7)
+  {
+    TraceRunConfig result;
+    result.path = "capture.ctrace-run.yml";
+    result.traceFormat = TraceRunFormat::Formatted;
+    result.setups = {TraceRunTestSupport::makeTimestampSetup("cpu", 400000000U)};
+    result.references = {TraceRunTestSupport::makeReference("itm", "cpu", 3U, {1U}, "cpu/itm")};
+    const bool m4 = core == EtmCore::CortexM4;
+    auto etm = TraceRunTestSupport::makeReference(m4 ? "etmv3" : "etmv4", "cpu", 18U, {}, "cpu/instructions");
+    TraceRunCapabilities capabilities;
+    capabilities.processorName = "cpu";
+    capabilities.core = m4 ? "CM4" : "CM7";
+    capabilities.registers = m4
+        ? std::vector<TraceRunRegister>{{"ETMv3_ETMIDR", 0U}, {"ETMv3_ETMCCER", 0U}}
+        : std::vector<TraceRunRegister>{{"ETMv4_TRCIDR0", 0U}, {"ETMv4_TRCIDR1", 0U}, {"ETMv4_TRCIDR2", 0U},
+                                         {"ETMv4_TRCIDR8", 0U}, {"ETMv4_TRCIDR9", 0U}, {"ETMv4_TRCIDR10", 0U},
+                                         {"ETMv4_TRCIDR11", 0U}, {"ETMv4_TRCIDR12", 0U}, {"ETMv4_TRCIDR13", 0U}};
+    result.capabilities.push_back(std::move(capabilities));
+    etm.registers = {{m4 ? "ETMv3_ETMCR" : "ETMv4_TRCCONFIGR", 0U}};
+    result.references.push_back(std::move(etm));
+    return result;
+  }
+};
+
+TEST(CtraceUnitTests, testOutputPlanEtmSchemaPrecedesFiltersAndCtfFailurePreservesCsv)
+{
+  const auto config = EtmOutputPlanFixture::config();
+  CollectingDiagnosticSink diagnostics;
+  const auto plan = planOutputs(outputRequest(true, true), "input/capture.TB.raw", config, diagnostics);
+  ASSERT_TRUE(plan.csv.has_value());
+  EXPECT_EQ(plan.csv->outputPath, std::filesystem::path("input/capture.TB.instructions.csv"));
+  EXPECT_EQ(plan.csv->etmMode, EtmOutputMode::Instructions);
+  EXPECT_FALSE(plan.ctf.has_value());
+  EXPECT_TRUE(plan.csvRequested);
+  EXPECT_TRUE(plan.ctfRequested);
+  ASSERT_EQ(diagnostics.events().size(), 1U);
+  EXPECT_TRUE(diagnostics.containsMessage("CTF output does not support selected ETM sources"));
+  EXPECT_FALSE(diagnostics.containsMessage("clock"));
+  EXPECT_TRUE(diagnostics.containsContext("stream", "18"));
+  EXPECT_EQ(diagnostics.singleEvent().severity, DiagnosticSink::Severity::Error);
+
+  auto request = outputRequest(true, true);
+  request.etmOutput = EtmOutputMode::Packets;
+  request.selection.types = {"itm"};
+  CollectingDiagnosticSink selectedDiagnostics;
+  const auto selected = planOutputs(request, "input/capture.TB.raw", config, selectedDiagnostics);
+  EXPECT_TRUE(selectedDiagnostics.events().empty());
+  ASSERT_TRUE(selected.csv.has_value());
+  EXPECT_EQ(selected.csv->outputPath, std::filesystem::path("input/capture.TB.packets.csv"));
+  EXPECT_EQ(selected.csv->etmMode, EtmOutputMode::Packets);
+  ASSERT_TRUE(selected.ctf.has_value());
+  ASSERT_EQ(selected.ctf->metadata.streams.size(), 1U);
+  EXPECT_EQ(selected.ctf->metadata.streams.front().route.traceBusId, std::optional<std::uint8_t>(3U));
+  ASSERT_EQ(selected.ctf->routes.size(), 1U);
+  EXPECT_EQ(selected.ctf->routes.front().traceBusId, std::optional<std::uint8_t>(3U));
+}
+
+TEST(CtraceUnitTests, testOutputPlanEtmCtfEligibilityUsesProtocolAndStreamSelection)
+{
+  for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
+    const auto config = EtmOutputPlanFixture::config(core);
+    const auto selectedType = core == EtmCore::CortexM4 ? "etmv3" : "etmv4";
+    const auto otherType = core == EtmCore::CortexM4 ? "etmv4" : "etmv3";
+    auto request = outputRequest(false, true);
+    request.selection = {{selectedType}, {18U}};
+    CollectingDiagnosticSink diagnostics;
+    EXPECT_FALSE(planOutputs(request, "capture.TB.raw", config, diagnostics).ctf.has_value());
+    ASSERT_EQ(diagnostics.events().size(), 1U);
+    EXPECT_TRUE(diagnostics.containsMessage("does not support selected ETM sources"));
+
+    request.selection.types = {otherType};
+    CollectingDiagnosticSink excludedDiagnostics;
+    const auto excluded = planOutputs(request, "capture.TB.raw", config, excludedDiagnostics);
+    ASSERT_TRUE(excluded.ctf.has_value());
+    EXPECT_TRUE(excluded.ctf->metadata.streams.empty());
+    EXPECT_TRUE(excludedDiagnostics.events().empty());
+
+    request.selection = {{}, {3U}};
+    CollectingDiagnosticSink streamDiagnostics;
+    const auto streamOnly = planOutputs(request, "capture.TB.raw", config, streamDiagnostics);
+    ASSERT_TRUE(streamOnly.ctf.has_value());
+    ASSERT_EQ(streamOnly.ctf->metadata.streams.size(), 1U);
+    EXPECT_TRUE(streamDiagnostics.events().empty());
+  }
+}

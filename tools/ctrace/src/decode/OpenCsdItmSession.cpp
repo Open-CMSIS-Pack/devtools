@@ -18,6 +18,12 @@
 constexpr std::uint32_t kItmTcrSwoEnable = 1U << 4U;
 constexpr ocsd_itm_cfg kItmConfig{kItmTcrSwoEnable};
 
+bool OpenCsdItmSessionInterface::isRecoverableError(const OpenCsdErrorRecord& error) const noexcept
+{
+  return OpenCsdErrorController::isRecoverableStreamError(error.code) && error.channel.has_value() &&
+         supportsRouteRecovery(*error.channel);
+}
+
 OpenCsdItmSession::OpenCsdItmSession(OpenCsdPacketCollector& collector, OpenCsdErrorController& errorController)
   : m_config(&kItmConfig),
     m_treeSession(OCSD_TRC_SRC_SINGLE, 0U, errorController, collector)
