@@ -145,6 +145,195 @@ TEST_F(ProjMgrWorkerUnitTests, OutputBaseNameAccessSequences) {
   EXPECT_EQ("firmware-Debug.elf", context.outputTypes.elf.filename);
 }
 
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetIncludesAndInheritance) {
+  const string source = testoutput_folder + "/CmakePresetIncludesAndInheritance";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(source + "/CMakePresets.json", R"({
+    "version": 12,
+    "include": ["${fileDir}/presets/base.json"],
+    "configurePresets": [
+      {"name": "app", "inherits": ["base", "fallback"]},
+      {"name": "env-app", "inherits": "base", "binaryDir": "$env{BUILD_DIR}/${presetName}"}
+    ],
+    "buildPresets": [{"name": "build-app", "inherits": "base-build"}]
+  })"));
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(source + "/presets/base.json", R"({
+    "version": 12,
+    "configurePresets": [
+      {"name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${fileDir}/build",
+       "environment": {"BUILD_DIR": "$env{ROOT}/native", "ROOT": "$penv{CMSIS_PACK_ROOT}"}},
+      {"name": "fallback", "hidden": true, "generator": "Ninja Multi-Config", "binaryDir": "fallback-build"}
+    ],
+    "buildPresets": [{"name": "base-build", "hidden": true, "configurePreset": "app"}]
+  })"));
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(source + "/CMakeUserPresets.json", R"({
+    "version": 12,
+    "include": ["presets/base.json"],
+    "buildPresets": [{"name": "build-env-app", "configurePreset": "env-app"}]
+  })"));
+
+  using Generator = ResolvedCmakePresets::Generator;
+  ContextItem context;
+  context.cmake.source = source;
+  context.cmake.configurePreset = "app";
+  context.cmake.buildPreset = "build-app";
+  const auto inherited = ResolveCmakePresets(context);
+  EXPECT_EQ(source + "/presets/build", inherited.binaryDir);
+  EXPECT_EQ(Generator::SingleConfig, inherited.generator);
+
+  context.cmake.configurePreset = "env-app";
+  context.cmake.buildPreset = "build-env-app";
+  context.cmake.generator = "Ninja";
+  context.variables["BuildGenerator"] = "Ninja Multi-Config";
+  context.cmake.configure = { "-GNinja", "-G", "$BuildGenerator$" };
+  const auto expanded = ResolveCmakePresets(context);
+  EXPECT_EQ(CrossPlatformUtils::GetEnv("CMSIS_PACK_ROOT") + "/native/env-app", expanded.binaryDir);
+  EXPECT_EQ(Generator::MultiConfig, expanded.generator);
+}
+
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetResolutionErrors) {
+  const string source = testoutput_folder + "/CmakePresetResolutionErrors";
+  const string presetFile = source + "/CMakePresets.json";
+  const pair<const char*, const char*> cases[] = {
+    { R"({"version":4,"include":["CMakePresets.json"]})", "cyclic CMake preset include" },
+    { R"({"version":4,"include":["missing.json"]})", "cannot read CMake preset file" },
+    { R"({"version":4,)", "invalid CMake preset file" },
+    { R"({"version":4,"configurePresets":[{"name":"app"},{"name":"app"}]})", "duplicate CMake preset 'app'" },
+    { R"({"version":4,"configurePresets":[{"name":"app","inherits":"base"},{"name":"base","inherits":"app"}]})",
+      "cyclic inheritance for CMake configure preset 'app'" },
+    { R"({"version":4,"configurePresets":[{"name":"app","inherits":"base"}]})",
+      "CMake configure preset 'base' is not discoverable" },
+    { R"({"version":4,"configurePresets":[{"name":"app","hidden":true}],
+      "buildPresets":[{"name":"build-app","configurePreset":"app"}]})",
+      "selected CMake configure and build presets must be visible" },
+    { R"({"version":4,"configurePresets":[{"name":"app"}],
+      "buildPresets":[{"name":"build-app","configurePreset":"other"}]})",
+      "CMake build preset 'build-app' refers to configure preset 'other', expected 'app'" },
+    { R"({"version":4,"configurePresets":[{"name":"app","generator":"Ninja"}],
+      "buildPresets":[{"name":"build-app","configurePreset":"app"}]})",
+      "cannot resolve binaryDir for CMake configure preset 'app'" },
+    { R"({"version":4,"configurePresets":[{"name":"app","binaryDir":"${unknown}"}],
+      "buildPresets":[{"name":"build-app","configurePreset":"app"}]})",
+      "unsupported CMake preset macro '${unknown}'" },
+    { R"({"version":4,"configurePresets":[{"name":"app","binaryDir":"$env{OUT}",
+      "environment":{"OUT":"$env{ROOT}","ROOT":"$env{OUT}"}}],
+      "buildPresets":[{"name":"build-app","configurePreset":"app"}]})",
+      "cyclic CMake preset environment variable 'OUT'" },
+  };
+  CsolutionItem solution;
+  solution.path = source + "/app.csolution.yml";
+  CprojectItem project;
+  ContextItem context;
+  context.csolution = &solution;
+  context.cproject = &project;
+  context.cmakeOn = true;
+  context.cmake.source = source;
+  context.cmake.configurePreset = "app";
+  context.cmake.buildPreset = "build-app";
+
+  StdStreamRedirect streamRedirect;
+  for (const auto& [presets, expectedError] : cases) {
+    SCOPED_TRACE(expectedError);
+    ASSERT_TRUE(RteFsUtils::CreateTextFile(presetFile, presets));
+    streamRedirect.ClearStringStreams();
+    EXPECT_FALSE(ProcessOutputFilenames(context));
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(expectedError));
+  }
+}
+
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetUnknownGeneratorRequiresImages) {
+  const string source = testoutput_folder + "/CmakePresetUnknownGeneratorRequiresImages";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(source + "/CMakePresets.json", R"({
+    "version": 4,
+    "configurePresets": [{"name": "app", "binaryDir": "build"}],
+    "buildPresets": [{"name": "build-app", "configurePreset": "app"}]
+  })"));
+
+  CsolutionItem solution;
+  CprojectItem project;
+  project.name = "app";
+  ContextItem context;
+  context.csolution = &solution;
+  context.cproject = &project;
+  context.cmakeOn = true;
+  context.cmake.source = source;
+  context.cmake.configurePreset = "app";
+  context.cmake.buildPreset = "build-app";
+
+  StdStreamRedirect streamRedirect;
+  const auto originalGenerator = CrossPlatformUtils::GetEnv("CMAKE_GENERATOR");
+  EXPECT_TRUE(CrossPlatformUtils::SetEnv("CMAKE_GENERATOR", ""));
+  EXPECT_FALSE(ProcessOutputFilenames(context));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(
+    "CMake presets without a known generator require explicit 'cmake.images'"));
+
+  EXPECT_TRUE(CrossPlatformUtils::SetEnv("CMAKE_GENERATOR", "Ninja"));
+  EXPECT_TRUE(ProcessOutputFilenames(context));
+  EXPECT_TRUE(CrossPlatformUtils::SetEnv("CMAKE_GENERATOR", originalGenerator));
+  EXPECT_EQ(source + "/build/app.elf", context.outputTypes.elf.filename);
+}
+
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetConfigureOptions) {
+  CsolutionItem solution;
+  CprojectItem project;
+  ContextItem context;
+  context.csolution = &solution;
+  context.cproject = &project;
+  context.cmake.configurePreset = "app";
+  context.variables["Preset"] = "other";
+
+  StdStreamRedirect streamRedirect;
+  for (const string option : { "--preset=$Preset$", "--presets-file other.json", "-Bother", "-S" }) {
+    SCOPED_TRACE(option);
+    context.cmake.configure = { option };
+    streamRedirect.ClearStringStreams();
+    EXPECT_FALSE(ProcessSequencesRelatives(context, true));
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("conflicts with preset mode"));
+  }
+  context.cmake.configure = { "-DOTHER_SOURCE=src" };
+  EXPECT_TRUE(ProcessSequencesRelatives(context, true));
+  context.cmake.configurePreset.clear();
+  context.cmake.configure = { "-S", "other" };
+  EXPECT_TRUE(ProcessSequencesRelatives(context, true));
+}
+
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetImagePaths) {
+  const string source = testinput_folder + "/CmakeSupport/cmake/presets";
+  const string binaryDir = source + "/native-build";
+  CsolutionItem solution;
+  CprojectItem project;
+  ContextItem context;
+  context.csolution = &solution;
+  context.cproject = &project;
+  context.cmakeOn = true;
+  context.directories.cprj = testoutput_folder;
+  context.directories.outdir = "out";
+  context.cmake.source = source;
+  context.cmake.configurePreset = "configure-firmware";
+  context.cmake.buildPreset = "build-firmware";
+
+  StdStreamRedirect streamRedirect;
+  const vector<string> outsideImages = { "../outside.a", ".", binaryDir + "-other/firmware.a" };
+  for (const auto& image : outsideImages) {
+    SCOPED_TRACE(image);
+    context.cmake.images = { { image, "lib" } };
+    streamRedirect.ClearStringStreams();
+    EXPECT_FALSE(ProcessOutputFilenames(context));
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("CMake preset image is outside binaryDir"));
+  }
+
+  context.cmake.images = { { "Debug/../lib/firmware.a", "lib" } };
+  ASSERT_TRUE(ProcessOutputFilenames(context));
+  EXPECT_EQ(binaryDir + "/lib/firmware.a", context.outputTypes.lib.filename);
+
+  ContextItem consumer;
+  string library = "$lib(app)$";
+  ExpandAccessSequence(consumer, context, "lib", binaryDir, library, false);
+  EXPECT_EQ("lib/firmware.a", library);
+  string executable = "$elf(app)$";
+  ExpandAccessSequence(consumer, context, "elf", binaryDir, executable, false);
+  EXPECT_TRUE(executable.empty());
+}
+
 TEST_F(ProjMgrWorkerUnitTests, ProcessToolchain) {
   ToolchainItem expected;
   expected.name = "AC6";

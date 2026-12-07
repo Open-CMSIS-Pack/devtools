@@ -118,7 +118,10 @@ bool ProjMgrMlops::SetMlopsRunType(MlopsRunType& run, const string& targetType, 
   for (auto context : contexts) {
     if (context.outputTypes.elf.on) {
       MlopsOutputType output;
-      output.file = context.directories.cprj + '/' + context.directories.outdir + '/' + context.outputTypes.elf.filename;
+      output.file = context.outputTypes.elf.filename;
+      if (context.cmakeBinaryDir.empty()) {
+        output.file = context.directories.cprj + '/' + context.directories.outdir + '/' + output.file;
+      }
       output.type = RteConstants::OUTPUT_TYPE_ELF;
       run.output.push_back(output);
     }

@@ -59,7 +59,12 @@ ProjMgrCbuildRun::ProjMgrCbuildRun(YAML::Node node,
   if (!debugRun.devicePackPath.empty()) {
     SetNodeValue(node[YAML_DEVICE_PACK_PATH], FormatPath(debugRun.devicePackPath, m_directory));
   }
-  SetFilesNode(node[YAML_OUTPUT], debugRun.outputs);
+  if (debugRun.outputs.empty()) {
+    node[YAML_OUTPUT] = YAML::Node(YAML::NodeType::Sequence);
+    node[YAML_OUTPUT].SetStyle(YAML::EmitterStyle::Flow);
+  } else {
+    SetFilesNode(node[YAML_OUTPUT], debugRun.outputs);
+  }
   SetResourcesNode(node[YAML_SYSTEM_RESOURCES], debugRun.systemResources);
   SetFilesNode(node[YAML_SYSTEM_DESCRIPTIONS], debugRun.systemDescriptions);
   SetDebuggerNode(node[YAML_DEBUGGER], debugRun.debugger);

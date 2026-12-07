@@ -8208,6 +8208,65 @@ TEST_F(ProjMgrUnitTests, CmakeSupportBuildTypes) {
   }
 }
 
+TEST_F(ProjMgrUnitTests, CmakeSupportPresets) {
+  const string folder = testinput_folder + "/CmakeSupport";
+  const string csolution = folder + "/presets.csolution.yml";
+  char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(), (char*)"--active", (char*)"CM0" };
+  ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+
+  const auto inferred = YAML::LoadFile(folder + "/out/inferred/CM0/inferred+CM0.cbuild.yml")["build"];
+  const auto explicitDir = YAML::LoadFile(folder + "/out/explicit/CM0/explicit+CM0.cbuild.yml")["build"];
+  EXPECT_EQ("configure-firmware", inferred["cmake"]["preset"]["configure"].as<string>());
+  EXPECT_EQ("build-firmware", inferred["cmake"]["preset"]["build"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/native-build", inferred["cmake"]["preset"]["binary-dir"].as<string>());
+  EXPECT_EQ("inferred.elf", inferred["cmake"]["images"][0]["image"].as<string>());
+  EXPECT_EQ("elf", inferred["cmake"]["images"][0]["type"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/native-build/inferred.elf", inferred["output"][0]["file"].as<string>());
+
+  EXPECT_EQ("configure-in-source", explicitDir["cmake"]["preset"]["configure"].as<string>());
+  EXPECT_EQ("build-in-source", explicitDir["cmake"]["preset"]["build"].as<string>());
+  EXPECT_EQ("../../../cmake/presets", explicitDir["cmake"]["preset"]["binary-dir"].as<string>());
+  EXPECT_EQ("Ninja", explicitDir["cmake"]["generator"].as<string>());
+  EXPECT_EQ("-DOPTION=value with spaces", explicitDir["cmake"]["configure"][0].as<string>());
+  EXPECT_EQ("firmware", explicitDir["cmake"]["target"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/Debug/explicit.elf", explicitDir["output"][0]["file"].as<string>());
+
+  const auto run = YAML::LoadFile(folder + "/out/presets+CM0.cbuild-run.yml")["cbuild-run"]["output"];
+  ASSERT_EQ(2, run.size());
+  EXPECT_EQ("../cmake/presets/native-build/inferred.elf", run[0]["file"].as<string>());
+  EXPECT_EQ("../cmake/presets/Debug/explicit.elf", run[1]["file"].as<string>());
+}
+
+TEST_F(ProjMgrUnitTests, CmakeSupportMultiConfigPresetsRequireImages) {
+  const string folder = testinput_folder + "/CmakeSupport";
+  const string csolution = folder + "/multi-config.csolution.yml";
+  auto root = YAML::LoadFile(folder + "/presets.csolution.yml");
+  auto configure = root["solution"]["projects"][0]["cmake"]["configure"];
+  configure.push_back("-G=Ninja Multi-Config");
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(csolution, YAML::Dump(root)));
+
+  StdStreamRedirect streamRedirect;
+  char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(), (char*)"--active", (char*)"CM0" };
+  EXPECT_NE(0, RunProjMgr(5, argv, m_envp));
+  const auto errors = streamRedirect.GetErrorString();
+  EXPECT_NE(string::npos, errors.find("multi-config CMake presets require explicit 'cmake.images'"));
+  EXPECT_EQ(string::npos, errors.find("required property"));
+}
+
+TEST_F(ProjMgrUnitTests, RunDebugOutputWithoutImages) {
+  RunDebugType run;
+  run.solution = testinput_folder + "/CmakeSupport/presets.csolution.yml";
+  run.solutionName = "presets";
+  run.targetType = "CM0";
+  run.cbuildRun = testoutput_folder + "/empty-output.cbuild-run.yml";
+  run.debugger.name = "CMSIS-DAP";
+  ASSERT_TRUE(GetEmitter().GenerateCbuildRun(run));
+  const auto output = YAML::LoadFile(run.cbuildRun)["cbuild-run"]["output"];
+  ASSERT_TRUE(output.IsSequence());
+  EXPECT_EQ(0, output.size());
+  EXPECT_TRUE(ProjMgrYamlSchemaChecker().Validate(run.cbuildRun));
+}
+
 TEST_F(ProjMgrUnitTests, CmakeSupportInvalidAccessSequences) {
   StdStreamRedirect streamRedirect;
   const string csolution = testinput_folder + "/CmakeSupport/invalid-access-sequences.csolution.yml";

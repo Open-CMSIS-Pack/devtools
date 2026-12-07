@@ -560,6 +560,8 @@ struct CmakeDesc {
   std::string generator;
   std::vector<std::string> configure;
   std::string target;
+  std::string configurePreset;
+  std::string buildPreset;
   std::vector<CmakeImage> images;
   std::string device;
 };

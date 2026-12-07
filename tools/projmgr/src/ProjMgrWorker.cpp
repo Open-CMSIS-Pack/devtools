@@ -3157,7 +3157,7 @@ bool ProjMgrWorker::ProcessPrecedences(ContextItem& context, BoardOrDevice proce
   if (!ProcessCompilerPrecedence(compiler, true)) {
     error |= true;
   }
-  if (!context.imageOnly && !ProcessToolchain(context)) {
+  if (!context.imageOnly && context.cmake.configurePreset.empty() && !ProcessToolchain(context)) {
     error |= true;
   }
 
@@ -3669,6 +3669,12 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
     if (!GetAndValidateAccessSequence(context, configure)) {
       return false;
     }
+    static const regex presetReservedOption(R"(^\s*(--(preset|presets-file)([=\s]|$)|-[BS]))");
+    if (!context.cmake.configurePreset.empty() && regex_search(configure, presetReservedOption)) {
+      ProjMgrLogger::Get().Error("CMake configure option '" + configure +
+        "' conflicts with preset mode. Select the preset and source in the solution and set binaryDir in the configure preset", context.name);
+      return false;
+    }
   }
 
   // project, solution, target-type and build-type translation controls
@@ -3716,6 +3722,15 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
 void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem& refContext, const string& sequence, const string& outdir, string& item, bool withHeadingDot) {
   string refContextOutDir = refContext.directories.outdir;
   RteFsUtils::NormalizePath(refContextOutDir, refContext.directories.cprj);
+  const auto imagePath = [&](const auto& output) -> string {
+    if (!output.on) {
+      return {};
+    }
+    if (refContext.cmakeBinaryDir.empty()) {
+      return refContextOutDir + "/" + output.filename;
+    }
+    return output.filename;
+  };
   string regExStr = "\\$";
   string replacement;
   if (sequence == RteConstants::AS_SOLUTION_DIR) {
@@ -3729,16 +3744,16 @@ void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem
     replacement = refContextOutDir;
   } else if (sequence == RteConstants::AS_ELF) {
     regExStr += RteConstants::AS_ELF;
-    replacement = refContext.outputTypes.elf.on ? refContextOutDir + "/" + refContext.outputTypes.elf.filename : "";
+    replacement = imagePath(refContext.outputTypes.elf);
   } else if (sequence == RteConstants::AS_BIN) {
     regExStr += RteConstants::AS_BIN;
-    replacement = refContext.outputTypes.bin.on ? refContextOutDir + "/" + refContext.outputTypes.bin.filename : "";
+    replacement = imagePath(refContext.outputTypes.bin);
   } else if (sequence == RteConstants::AS_HEX) {
     regExStr += RteConstants::AS_HEX;
-    replacement = refContext.outputTypes.hex.on ? refContextOutDir + "/" + refContext.outputTypes.hex.filename : "";
+    replacement = imagePath(refContext.outputTypes.hex);
   } else if (sequence == RteConstants::AS_LIB) {
     regExStr += RteConstants::AS_LIB;
-    replacement = refContext.outputTypes.lib.on ? refContextOutDir + "/" + refContext.outputTypes.lib.filename : "";
+    replacement = imagePath(refContext.outputTypes.lib);
   } else if (sequence == RteConstants::AS_CMSE) {
     regExStr += RteConstants::AS_CMSE;
     replacement = refContext.outputTypes.cmse.on ? refContextOutDir + "/" + refContext.outputTypes.cmse.filename : "";
@@ -5680,6 +5695,18 @@ StrSet ProjMgrWorker::GetValidSets(ContextItem& context, const string& clayer) {
 }
 
 bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
+  using Generator = ResolvedCmakePresets::Generator;
+  auto presetGenerator = Generator::SingleConfig;
+  if (!context.cmake.configurePreset.empty()) {
+    try {
+      const auto presets = ResolveCmakePresets(context);
+      context.cmakeBinaryDir = presets.binaryDir;
+      presetGenerator = presets.generator;
+    } catch (const exception& e) {
+      ProjMgrLogger::Get().Error(e.what(), context.name, context.csolution->path);
+      return false;
+    }
+  }
   // get base name and output types from project and project setups
   context.outputTypes = {};
   context.cproject->output.baseName =
@@ -5738,7 +5765,18 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   // set output filename for each required output type
   const string toolchain = affixesMap.find(context.toolchain.name) != affixesMap.end() ? context.toolchain.name : "";
   if (context.outputTypes.elf.on) {
+    if (presetGenerator != Generator::SingleConfig && context.cmake.images.empty()) {
+      context.outputTypes.elf.on = false;
+      const string preset = presetGenerator == Generator::MultiConfig ? "multi-config CMake presets" :
+        "CMake presets without a known generator";
+      ProjMgrLogger::Get().Error(preset + " require explicit 'cmake.images' paths relative to binaryDir",
+        context.name, context.csolution->path);
+      return false;
+    }
     context.outputTypes.elf.filename = baseName + ((context.westOn || context.cmakeOn) ? ".elf" : get<0>(affixesMap.at(toolchain)));
+    if (context.cmake.images.empty() && !context.cmakeBinaryDir.empty()) {
+      RteFsUtils::NormalizePath(context.outputTypes.elf.filename, context.cmakeBinaryDir);
+    }
   }
   if (context.outputTypes.lib.on) {
     context.outputTypes.lib.filename = get<1>(affixesMap.at(toolchain)) + baseName + get<2>(affixesMap.at(toolchain));
@@ -5754,14 +5792,25 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
     if (!GetAndValidateAccessSequence(context, image.image)) {
       return false;
     }
+    string filename = image.image;
+    if (!context.cmakeBinaryDir.empty()) {
+      const fs::path binaryDir = context.cmakeBinaryDir;
+      const auto file = (binaryDir / filename).lexically_normal();
+      const auto relative = file.lexically_relative(binaryDir);
+      if (relative.empty() || relative == "." || *relative.begin() == "..") {
+        ProjMgrLogger::Get().Error("CMake preset image is outside binaryDir: " + file.generic_string(), context.name);
+        return false;
+      }
+      filename = file.generic_string();
+    }
     if (image.type == RteConstants::OUTPUT_TYPE_ELF) {
-      context.outputTypes.elf.filename = image.image;
+      context.outputTypes.elf.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_HEX) {
-      context.outputTypes.hex.filename = image.image;
+      context.outputTypes.hex.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_BIN) {
-      context.outputTypes.bin.filename = image.image;
+      context.outputTypes.bin.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_LIB) {
-      context.outputTypes.lib.filename = image.image;
+      context.outputTypes.lib.filename = filename;
     }
   }
   if (context.outputTypes.map.on) {
