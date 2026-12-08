@@ -106,6 +106,7 @@ nlohmann::json YmlSchemaValidator::YamlToJson(const YAML::Node& root) {
 
   case YAML::NodeType::Sequence:
   {
+    jsonObj = nlohmann::json::array();
     for (auto&& node : root) {
       jsonObj.emplace_back(YamlToJson(node));
     }

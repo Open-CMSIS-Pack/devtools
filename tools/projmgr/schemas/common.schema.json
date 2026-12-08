@@ -725,7 +725,12 @@
           "description": "Path to the valid project file (*.cproject.yml)."
         },
         "west": { "$ref": "#/definitions/WestProjectType" },
-        "cmake": { "$ref": "#/definitions/CmakeProjectType" },
+        "cmake": {
+          "allOf": [
+            { "$ref": "#/definitions/CmakeProjectType" },
+            { "properties": { "preset": { "not": { "required": ["binary-dir"] } } } }
+          ]
+        },
         "for-context":     { "$ref": "#/definitions/ForContext" },
         "not-for-context": { "$ref": "#/definitions/NotForContext" }
       },
@@ -2705,6 +2710,17 @@
         "generator":  { "type": "string", "description": "CMake generator to use for the build (default: Ninja)." },
         "configure":  { "type": "array", "description": "Options for the CMake configure command.", "items": { "type": "string" } },
         "target":     { "type": "string", "description": "CMake build target." },
+        "preset": {
+          "type": "object",
+          "description": "Select the CMake configure and build presets.",
+          "properties": {
+            "configure": { "type": "string", "minLength": 1 },
+            "build":     { "type": "string", "minLength": 1 },
+            "binary-dir": { "type": "string", "minLength": 1, "readOnly": true, "description": "Resolved CMake build directory in the generated build description." }
+          },
+          "additionalProperties": false,
+          "required": ["configure", "build"]
+        },
         "images":     { "$ref": "#/definitions/CmakeImagesType" },
         "device":     { "$ref": "#/definitions/ProcessorNameType" },
         "project-id": { "$ref": "#/definitions/ProjectIdType", "description": "Project identifier (default: last sub-dir name of source)." }

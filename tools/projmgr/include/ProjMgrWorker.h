@@ -588,12 +588,22 @@ struct ContextItem {
   WestDesc west;
   bool westOn = false;
   CmakeDesc cmake;
+  std::string cmakeBinaryDir;
   bool cmakeOn = false;
   std::vector<VariablesConfiguration> variablesConfigurations;
   std::set<RteComponentInstance*> unresolvedComponents;
   StrMap availablePackVersions;
   StrMap absPathSequences;
   StrVec lockedPacks;
+};
+
+/**
+ * @brief CMake preset metadata used to locate build outputs.
+*/
+struct ResolvedCmakePresets {
+  enum class Generator { Unknown, SingleConfig, MultiConfig };
+  std::string binaryDir;
+  Generator generator;
 };
 
 /**
@@ -1452,6 +1462,7 @@ protected:
   void FormatResolvedPackIds();
   void RetrieveToolchainConfigFiles();
   bool PushImageOnlyTargetType(const std::string& targetType, const std::vector<ImageItem>& images, StrVec& imageOnlyTargetTypes);
+  static ResolvedCmakePresets ResolveCmakePresets(const ContextItem& context);
 
 };
 

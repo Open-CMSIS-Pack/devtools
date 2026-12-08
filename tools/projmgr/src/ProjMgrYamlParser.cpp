@@ -973,6 +973,18 @@ bool ProjMgrYamlParser::ParseContexts(const YAML::Node& parent, CsolutionItem& c
         ParseString(cmakeEntry, YAML_GENERATOR, cmake.generator);
         ParseVector(cmakeEntry, YAML_CONFIGURE, cmake.configure);
         ParseString(cmakeEntry, YAML_TARGET, cmake.target);
+        if (const auto& preset = cmakeEntry[YAML_PRESET]; preset.IsDefined()) {
+          if (!preset.IsMap()) {
+            ProjMgrLogger::Get().Error("CMake 'preset' requires both 'configure' and 'build' names", "", csolution.path);
+            return false;
+          }
+          ParseString(preset, YAML_CONFIGURE, cmake.configurePreset);
+          ParseString(preset, YAML_BUILD, cmake.buildPreset);
+          if (cmake.configurePreset.empty() || cmake.buildPreset.empty()) {
+            ProjMgrLogger::Get().Error("CMake 'preset' requires both 'configure' and 'build' names", "", csolution.path);
+            return false;
+          }
+        }
         if (cmakeEntry[YAML_IMAGES].IsDefined()) {
           set<string> imageTypes;
           for (const auto& imageEntry : cmakeEntry[YAML_IMAGES]) {

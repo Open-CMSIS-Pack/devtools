@@ -8,6 +8,7 @@
 #include "ProjMgrLogger.h"
 #include "ProjMgrTestEnv.h"
 #include "ProjMgrYamlParser.h"
+#include "RteFsUtils.h"
 
 #include "gtest/gtest.h"
 
@@ -99,6 +100,37 @@ TEST_F(ProjMgrYamlParserUnitTests, ParseCompilerAlias) {
   ASSERT_EQ(compilerAliases.size(), 2);
   EXPECT_EQ(compilerAliases[0], "AC6");
   EXPECT_EQ(compilerAliases[1], "GCC");
+}
+
+TEST_F(ProjMgrYamlParserUnitTests, RejectPresetBinaryDirInSolution) {
+  auto root = YAML::LoadFile(testinput_folder + "/CmakeSupport/presets.csolution.yml");
+  root["solution"]["projects"][0]["cmake"]["preset"]["binary-dir"] = "native-build";
+  const string csolutionFile = testoutput_folder + "/preset-binary-dir.csolution.yml";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(csolutionFile, YAML::Dump(root)));
+
+  CsolutionItem csolution;
+  EXPECT_FALSE(ParseCsolution(csolutionFile, csolution, true, false));
+}
+
+TEST_F(ProjMgrYamlParserUnitTests, RejectIncompleteCmakePresetSelection) {
+  StdStreamRedirect streamRedirect;
+  for (const string preset : { "firmware", "{configure: firmware}", "{build: firmware}",
+    "{configure: '', build: firmware}", "{configure: firmware, build: ''}" }) {
+    SCOPED_TRACE(preset);
+    YAML::Node root;
+    YAML::Node project;
+    project[YAML_CMAKE][YAML_SOURCE] = "./native";
+    project[YAML_CMAKE][YAML_PRESET] = YAML::Load(preset);
+    root[YAML_PROJECTS].push_back(project);
+
+    CsolutionItem csolution;
+    csolution.path = "incomplete-preset.csolution.yml";
+    streamRedirect.ClearStringStreams();
+    EXPECT_FALSE(ParseContexts(root, csolution));
+    EXPECT_TRUE(csolution.contexts.empty());
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(
+      "CMake 'preset' requires both 'configure' and 'build' names"));
+  }
 }
 
 TEST_F(ProjMgrYamlParserUnitTests, RejectMultipleProjectDescriptors) {
