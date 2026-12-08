@@ -303,6 +303,7 @@ TEST_F(ProjMgrWorkerUnitTests, CmakePresetImagePaths) {
   const string binaryDir = source + "/native-build";
   CsolutionItem solution;
   CprojectItem project;
+  project.name = "firmware";
   ContextItem context;
   context.csolution = &solution;
   context.cproject = &project;
@@ -324,13 +325,18 @@ TEST_F(ProjMgrWorkerUnitTests, CmakePresetImagePaths) {
   }
 
   context.cmake.images = { { "Debug/../lib/firmware.a", "lib" } };
+  context.controls.processed.processor.trustzone = "secure";
   ASSERT_TRUE(ProcessOutputFilenames(context));
   EXPECT_EQ(binaryDir + "/lib/firmware.a", context.outputTypes.lib.filename);
+  EXPECT_EQ(binaryDir + "/firmware_CMSE_Lib.o", context.outputTypes.cmse.filename);
 
   ContextItem consumer;
   string library = "$lib(app)$";
   ExpandAccessSequence(consumer, context, "lib", binaryDir, library, false);
   EXPECT_EQ("lib/firmware.a", library);
+  string cmse = "$cmse-lib(app)$";
+  ExpandAccessSequence(consumer, context, "cmse-lib", binaryDir, cmse, false);
+  EXPECT_EQ("firmware_CMSE_Lib.o", cmse);
   string executable = "$elf(app)$";
   ExpandAccessSequence(consumer, context, "elf", binaryDir, executable, false);
   EXPECT_TRUE(executable.empty());

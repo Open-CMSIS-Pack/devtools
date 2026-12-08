@@ -3722,7 +3722,7 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
 void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem& refContext, const string& sequence, const string& outdir, string& item, bool withHeadingDot) {
   string refContextOutDir = refContext.directories.outdir;
   RteFsUtils::NormalizePath(refContextOutDir, refContext.directories.cprj);
-  const auto imagePath = [&](const auto& output) -> string {
+  const auto outputPath = [&](const auto& output) -> string {
     if (!output.on) {
       return {};
     }
@@ -3744,19 +3744,19 @@ void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem
     replacement = refContextOutDir;
   } else if (sequence == RteConstants::AS_ELF) {
     regExStr += RteConstants::AS_ELF;
-    replacement = imagePath(refContext.outputTypes.elf);
+    replacement = outputPath(refContext.outputTypes.elf);
   } else if (sequence == RteConstants::AS_BIN) {
     regExStr += RteConstants::AS_BIN;
-    replacement = imagePath(refContext.outputTypes.bin);
+    replacement = outputPath(refContext.outputTypes.bin);
   } else if (sequence == RteConstants::AS_HEX) {
     regExStr += RteConstants::AS_HEX;
-    replacement = imagePath(refContext.outputTypes.hex);
+    replacement = outputPath(refContext.outputTypes.hex);
   } else if (sequence == RteConstants::AS_LIB) {
     regExStr += RteConstants::AS_LIB;
-    replacement = imagePath(refContext.outputTypes.lib);
+    replacement = outputPath(refContext.outputTypes.lib);
   } else if (sequence == RteConstants::AS_CMSE) {
     regExStr += RteConstants::AS_CMSE;
-    replacement = refContext.outputTypes.cmse.on ? refContextOutDir + "/" + refContext.outputTypes.cmse.filename : "";
+    replacement = outputPath(refContext.outputTypes.cmse);
   } else if (sequence == RteConstants::AS_MAP) {
     regExStr += RteConstants::AS_MAP;
     replacement = refContext.outputTypes.map.on ? refContextOutDir + "/" + refContext.outputTypes.map.filename : "";
@@ -5818,6 +5818,9 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   }
   if (context.outputTypes.cmse.on) {
     context.outputTypes.cmse.filename = baseName + "_CMSE_Lib.o";
+    if (!context.cmakeBinaryDir.empty()) {
+      RteFsUtils::NormalizePath(context.outputTypes.cmse.filename, context.cmakeBinaryDir);
+    }
   }
   return true;
 }
