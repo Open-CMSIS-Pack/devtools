@@ -147,7 +147,11 @@ void ReadFile(const fs::path& file, const fs::path& source, PresetFiles& result)
   result.loading.erase(file);
 }
 
-Preset Inherit(const Presets& presets, const string& name, const string& kind, set<string> visiting = {}) {
+const Preset& Inherit(const Presets& presets, const string& name, const string& kind,
+  Presets& resolved, set<string>& visiting) {
+  if (const auto cached = resolved.find(name); cached != resolved.end()) {
+    return cached->second;
+  }
   if (!visiting.insert(name).second) {
     throw runtime_error("cyclic inheritance for CMake " + kind + " preset '" + name + "'");
   }
@@ -157,7 +161,7 @@ Preset Inherit(const Presets& presets, const string& name, const string& kind, s
   }
   auto result = found->second;
   for (const auto& parent : result.inherits) {
-    const auto inherited = Inherit(presets, parent, kind, visiting);
+    const auto& inherited = Inherit(presets, parent, kind, resolved, visiting);
     if (result.binaryDir.empty()) {
       result.binaryDir = inherited.binaryDir;
     }
@@ -169,7 +173,8 @@ Preset Inherit(const Presets& presets, const string& name, const string& kind, s
     }
     result.environment.insert(inherited.environment.begin(), inherited.environment.end());
   }
-  return result;
+  visiting.erase(name);
+  return resolved.emplace(name, std::move(result)).first->second;
 }
 
 } // namespace
@@ -184,8 +189,10 @@ ResolvedCmakePresets ProjMgrWorker::ResolveCmakePresets(const ContextItem& conte
       ReadFile(file, source, files);
     }
   }
-  const auto configure = Inherit(files.configure, cmake.configurePreset, "configure");
-  const auto build = Inherit(files.build, cmake.buildPreset, "build");
+  Presets resolvedConfigure, resolvedBuild;
+  set<string> visiting;
+  const auto& configure = Inherit(files.configure, cmake.configurePreset, "configure", resolvedConfigure, visiting);
+  const auto& build = Inherit(files.build, cmake.buildPreset, "build", resolvedBuild, visiting);
   if (configure.hidden || build.hidden) {
     throw runtime_error("selected CMake configure and build presets must be visible");
   }
