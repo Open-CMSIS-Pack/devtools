@@ -3669,7 +3669,7 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
     if (!GetAndValidateAccessSequence(context, configure)) {
       return false;
     }
-    static const regex presetReservedOption(R"(^\s*(--(preset|presets-file)([=\s]|$)|-[BS]))");
+    static const regex presetReservedOption(R"(^\s*(--(preset|presets-file)([=\s]|$)|-[BHS]))");
     if (!context.cmake.configurePreset.empty() && regex_search(configure, presetReservedOption)) {
       ProjMgrLogger::Get().Error("CMake configure option '" + configure +
         "' conflicts with preset mode. Select the preset and source in the solution and set binaryDir in the configure preset", context.name);

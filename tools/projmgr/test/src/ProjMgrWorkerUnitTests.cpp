@@ -282,7 +282,7 @@ TEST_F(ProjMgrWorkerUnitTests, CmakePresetConfigureOptions) {
   context.variables["Preset"] = "other";
 
   StdStreamRedirect streamRedirect;
-  for (const string option : { "--preset=$Preset$", "--presets-file other.json", "-Bother", "-S" }) {
+  for (const string option : { "--preset=$Preset$", "--presets-file other.json", "-Bother", "-S", "-Hother", "-H" }) {
     SCOPED_TRACE(option);
     context.cmake.configure = { option };
     streamRedirect.ClearStringStreams();
@@ -292,8 +292,10 @@ TEST_F(ProjMgrWorkerUnitTests, CmakePresetConfigureOptions) {
   context.cmake.configure = { "-DOTHER_SOURCE=src" };
   EXPECT_TRUE(ProcessSequencesRelatives(context, true));
   context.cmake.configurePreset.clear();
-  context.cmake.configure = { "-S", "other" };
-  EXPECT_TRUE(ProcessSequencesRelatives(context, true));
+  for (const string option : { "-S", "-H" }) {
+    context.cmake.configure = { option, "other" };
+    EXPECT_TRUE(ProcessSequencesRelatives(context, true));
+  }
 }
 
 TEST_F(ProjMgrWorkerUnitTests, CmakePresetImagePaths) {
