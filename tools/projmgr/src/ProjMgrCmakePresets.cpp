@@ -204,10 +204,11 @@ ResolvedCmakePresets ProjMgrWorker::ResolveCmakePresets(const ContextItem& conte
   RteFsUtils::NormalizePath(presetDir, cmake.source);
   auto generator = cmake.generator.empty() ? configure.generator : cmake.generator;
   // Configure arguments follow the preset and the solution's generator override.
-  for (size_t i = 0; i < cmake.configure.size(); ++i) {
-    const auto option = RteUtils::ExpandAccessSequences(cmake.configure[i], context.variables);
-    if (option == "-G" && i + 1 < cmake.configure.size()) {
-      generator = RteUtils::ExpandAccessSequences(cmake.configure[++i], context.variables);
+  size_t i = 0;
+  while (i < cmake.configure.size()) {
+    const auto option = RteUtils::ExpandAccessSequences(cmake.configure[i++], context.variables);
+    if (option == "-G" && i < cmake.configure.size()) {
+      generator = RteUtils::ExpandAccessSequences(cmake.configure[i++], context.variables);
     } else if (option.rfind("-G", 0) == 0) {
       generator = option.substr(option.rfind("-G=", 0) == 0 ? 3 : 2);
     }
