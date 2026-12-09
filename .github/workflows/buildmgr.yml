@@ -143,8 +143,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install ninja-build python3
-          wget -q http://security.ubuntu.com/ubuntu/pool/main//d/doxygen/doxygen_1.8.6-2_amd64.deb
-          sudo dpkg -i doxygen_1.8.6-2_amd64.deb
+          archive=doxygen-1.18.0.linux.bin.tar.gz
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/doxygen/doxygen/releases/download/Release_1_18_0/$archive"
+          echo "14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/doxygen-1.18.0/bin" >> "$GITHUB_PATH"
           sudo pip install LinkChecker==10.6.0
       - name: Create build folder
         run: mkdir build

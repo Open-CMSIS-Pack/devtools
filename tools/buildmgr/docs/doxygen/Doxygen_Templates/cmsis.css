@@ -658,8 +658,6 @@ table.memberdecls {
         color: #233456;
         font-weight: bold;
         text-shadow: 0px 1px 1px rgba(255, 255, 255, 0.9);
-        background-image:url('nav_f.png');
-        background-repeat:repeat-x;
         background-color: #E2E7F3;
         /* opera specific markup */
         box-shadow: 5px 5px 5px rgba(0, 0, 0, 0.15);
@@ -683,8 +681,6 @@ table.memberdecls {
         padding: 6px 10px 2px 10px;
         background-color: #FBFCFD;
         border-top-width: 0;
-        background-image:url('nav_g.png');
-        background-repeat:repeat-x;
         background-color: #FFFFFF;
         /* opera specific markup */
         border-bottom-left-radius: 4px;
@@ -909,8 +905,6 @@ table.fieldtable {
 }
 
 .fieldtable th {
-        background-image:url('nav_f.png');
-        background-repeat:repeat-x;
         background-color: #E2E7F3;
         font-size: 90%;
         color: #233456;
@@ -931,7 +925,6 @@ table.fieldtable {
 	top: 0px;
 	left: 10px;
 	height: 36px;
-	background-image: url('tab_b.png');
 	z-index: 101;
 	overflow: hidden;
 	font-size: 13px;
@@ -940,8 +933,6 @@ table.fieldtable {
 .navpath ul
 {
 	font-size: 11px;
-	background-image:url('tab_b.png');
-	background-repeat:repeat-x;
 	height:30px;
 	line-height:30px;
 	color:#889FCE;
@@ -957,9 +948,6 @@ table.fieldtable {
 	float:left;
 	padding-left:10px;
 	padding-right:15px;
-	background-image:url('bc_s.png');
-	background-repeat:no-repeat;
-	background-position:right;
 	color:#344D7E;
 }
 
@@ -1020,8 +1008,6 @@ div.ingroups a
 
 div.header
 {
-        background-image:url('nav_h.png');
-        background-repeat:repeat-x;
 	background-color: #F9FAFC;
 	margin:  0px;
 	border-bottom: 1px solid #C3CFE6;
@@ -1200,7 +1186,6 @@ div.toc {
 }
 
 div.toc li {
-        background: url("bdwn.png") no-repeat scroll 0 5px transparent;
         font: 10px/1.2 Verdana,DejaVu Sans,Geneva,sans-serif;
         margin-top: 5px;
         padding-left: 10px;
@@ -1279,4 +1264,3 @@ tr.heading h2 {
     display:inline;
   }
 }
-
