@@ -7982,11 +7982,14 @@ TEST_F(ProjMgrUnitTests, LinkTimeOptimize) {
   const string& csolution = testinput_folder + "/TestLTO/solution.csolution.yml";
   argv[1] = (char*)"convert";
   argv[2] = (char*)csolution.c_str();
-  EXPECT_EQ(0, RunProjMgr(3, argv, m_envp));
-  const YAML::Node& cbuild = YAML::LoadFile(testinput_folder + "/TestLTO/out/project/CM0/project+CM0.cbuild.yml");
-  EXPECT_TRUE(cbuild["build"]["link-time-optimize"].IsDefined());
-  EXPECT_TRUE(cbuild["build"]["components"][0]["link-time-optimize"].IsDefined());
-  EXPECT_TRUE(cbuild["build"]["groups"][0]["files"][0]["link-time-optimize"].IsDefined());
+  ASSERT_EQ(0, RunProjMgr(3, argv, m_envp));
+  const string cbuildFile = testinput_folder + "/TestLTO/out/project/CM0/project+CM0.cbuild.yml";
+  EXPECT_TRUE(ProjMgrYamlSchemaChecker().Validate(cbuildFile));
+  const YAML::Node build = YAML::LoadFile(cbuildFile)["build"];
+  EXPECT_TRUE(build["link-time-optimize"].as<bool>());
+  EXPECT_TRUE(build["components"][0]["link-time-optimize"].as<bool>());
+  EXPECT_FALSE(build["groups"][0]["link-time-optimize"].IsDefined());
+  EXPECT_TRUE(build["groups"][0]["files"][0]["link-time-optimize"].as<bool>());
 }
 
 TEST_F(ProjMgrUnitTests, LinkWholeArchive) {
