@@ -281,6 +281,11 @@
       "description": "Generic optimization levels for code generation (size, speed, balanced, none, debug)."
     },
     "LinkTimeOptimizeType": {
+      "title": "link-time-optimize:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#link-time-optimize",
+      "type": "null",
+      "description": "Leave the value empty to enable Link Time Optimization (LTO)."
+    },
+    "BuildLinkTimeOptimizeType": {
       "title": "link-time-optimize:",
       "type": ["null", "boolean"],
       "description": "Enable Link Time Optimization (LTO)"
@@ -829,7 +834,7 @@
         "define": { "$ref": "#/definitions/DefinesType" },
         "define-asm": { "$ref": "#/definitions/DefinesAsmType" },
         "del-path": { "$ref": "#/definitions/DelpathsType" },
-        "files": { "$ref": "#/definitions/FilesType" },
+        "files": { "$ref": "#/definitions/ProjectFilesType" },
         "for-context": { "$ref": "#/definitions/ForContext" },
         "for-compiler": {
           "title": "for-compiler:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#for-compiler",
@@ -875,7 +880,7 @@
         "warnings":        { "$ref": "#/definitions/WarningsType" },
         "language-C":      { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":    { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "define":          { "$ref": "#/definitions/DefinesType" },
         "define-asm":      { "$ref": "#/definitions/DefinesAsmType" },
         "undefine":        { "$ref": "#/definitions/UndefinesType" },
@@ -894,6 +899,18 @@
       "description": "List of source files to be added to a project or layer.",
       "uniqueItems": true,
       "items": { "$ref": "#/definitions/FileType" }
+    },
+    "ProjectFilesType": {
+      "allOf": [
+        { "$ref": "#/definitions/FilesType" },
+        {
+          "items": {
+            "properties": {
+              "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" }
+            }
+          }
+        }
+      ]
     },
     "FileCategoryType": {
       "enum": [ "api", "doc", "header", "headerAsm", "headerC", "headerCpp", "headerLd", "include", "includeAsm", "includeC", "includeCpp", "includeLd", "library", "object", "source", "sourceC", "sourceCpp", "sourceAsm", "linkerScript", "utility", "image", "preIncludeGlobal", "preIncludeLocal","genSource", "genHeader", "genParams", "genAsset", "other" ],
@@ -944,7 +961,7 @@
         "language-C":      { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":    { "$ref": "#/definitions/LanguageCppType" },
         "link":            { "$ref": "#/definitions/LinkDirectiveType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "misc":            { "$ref": "#/definitions/MiscTypes" },
         "not-for-context": { "$ref": "#/definitions/NotForContext" },
         "optimize":        { "$ref": "#/definitions/OptimizeType" },
@@ -1480,7 +1497,7 @@
         "warnings":          { "$ref": "#/definitions/WarningsType" },
         "language-C":        { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":      { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "misc":              { "$ref": "#/definitions/MiscType" },
         "define":            { "$ref": "#/definitions/BuildDefinesType" },
         "define-asm":        { "$ref": "#/definitions/BuildDefinesType" },
@@ -1742,7 +1759,7 @@
         "warnings":     { "$ref": "#/definitions/WarningsType" },
         "language-C":   { "$ref": "#/definitions/LanguageCType" },
         "language-CPP": { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "define":       { "$ref": "#/definitions/DefinesType" },
         "define-asm":   { "$ref": "#/definitions/DefinesType" },
         "undefine":     { "$ref": "#/definitions/UndefinesType" },

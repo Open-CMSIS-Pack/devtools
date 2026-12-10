@@ -46,6 +46,51 @@ TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_WestInvalidCompilerFilter) {
   RteFsUtils::RemoveFile(filename);
 }
 
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_LinkTimeOptimize) {
+  struct TestCase {
+    string suffix;
+    string yaml;
+    int line;
+    int indent;
+  };
+  const TestCase testCases[] = {
+    { "csolution", "solution:\n  target-types:\n    - type: CM0\n", 4, 6 },
+    { "cproject", "project:\n  groups:\n    - group: Source\n      files:\n"
+      "        - file: main.c\n", 6, 10 },
+  };
+  for (const auto& [suffix, yaml, line, indent] : testCases) {
+    const string filename = testoutput_folder + "/lto." + suffix + ".yml";
+    const string marker = yaml + string(indent, ' ') + "link-time-optimize:";
+    for (const string value : { "true", "false" }) {
+      SCOPED_TRACE(suffix + ": " + value);
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(filename, marker + " " + value + "\n"));
+      EXPECT_FALSE(Validate(filename));
+      const auto& errors = GetErrors();
+      EXPECT_EQ(1U, errors.size());
+      if (!errors.empty()) {
+        EXPECT_EQ(line, errors.front().m_line);
+        EXPECT_EQ(indent + 1, errors.front().m_col);
+      }
+    }
+    for (const auto& validYaml : { yaml, marker + "\n" }) {
+      SCOPED_TRACE(validYaml);
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(filename, validYaml));
+      EXPECT_TRUE(Validate(filename));
+      EXPECT_TRUE(GetErrors().empty());
+    }
+  }
+
+  const string filename = testoutput_folder + "/lto-group.cbuild.yml";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(filename,
+    "build:\n"
+    "  generated-by: csolution\n"
+    "  groups:\n"
+    "    - group: Source\n"
+    "      link-time-optimize: true\n"));
+  EXPECT_TRUE(ValidateFile(filename, schema_folder + "/cbuild.schema.json"));
+  EXPECT_TRUE(GetErrors().empty());
+}
+
 TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_Empty_Object) {
   const string& filename = testinput_folder + "/TestProject/test_empty_object.cproject.yml";
 
