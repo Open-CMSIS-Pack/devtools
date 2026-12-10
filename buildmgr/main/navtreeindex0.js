@@ -61,9 +61,8 @@ var NAVTREEINDEX0 =
 "element_target.html#element_target_asflags":[3,3,5,7],
 "element_target.html#element_target_cflags":[3,3,5,5],
 "element_target.html#element_target_cxxflags":[3,3,5,6],
-"index.html":[0],
 "index.html":[],
+"index.html":[0],
 "index.html#CB_Components":[0,0],
-"pages.html":[],
-"projectDescriptionSchema.html":[3,4]
+"pages.html":[]
 };

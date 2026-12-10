@@ -1,9 +1,6 @@
 var searchData=
 [
-  ['cbuild_2esh_3a_20build_20invocation',['cbuild.sh: Build Invocation',['../cbuild.html',1,'CmdLineBuild']]],
-  ['cbuildgen_3a_20build_20process_20manager',['cbuildgen: Build Process Manager',['../cbuildgen.html',1,'CmdLineBuild']]],
-  ['cmake',['CMake',['../cmake.html',1,'CmdLineBuild']]],
-  ['command_20line_20build',['Command Line Build',['../CmdLineBuild.html',1,'']]],
-  ['cpackget_3a_20install_20packs',['cpackget: Install Packs',['../cpackget.html',1,'CmdLineBuild']]],
-  ['cprj_20specific_20types',['cprj specific types',['../cprj_types.html',1,'element_cprj']]]
+  ['a_20build_0',['Varieties of a build',['../cprjFormat_pg.html#section_varieties',1,'']]],
+  ['arflags_1',['/cprj/target/arflags',['../element_target.html#element_arflags',1,'']]],
+  ['asflags_2',['asflags',['../element_components.html#element_asflags',1,'/cprj/components/component/asflags'],['../element_files.html#element_file_asflags',1,'/cprj/files/.../file/asflags'],['../element_files.html#element_group_asflags',1,'/cprj/files/group/.../asflags'],['../element_target.html#element_target_asflags',1,'/cprj/target/asflags']]]
 ];
