@@ -1,4 +1,4 @@
-find_package(Doxygen 1.8.6 EXACT OPTIONAL_COMPONENTS dot)
+find_package(Doxygen 1.18.0 EXACT OPTIONAL_COMPONENTS dot)
 
 if(DOXYGEN_FOUND)
 
@@ -11,7 +11,7 @@ SET(DOXYGEN_IMAGE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Build/src/images)
 SET(DOXYGEN_HTML_HEADER ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Doxygen_Templates/cmsis_header.html)
 SET(DOXYGEN_HTML_FOOTER ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Doxygen_Templates/cmsis_footer.html)
 SET(DOXYGEN_HTML_EXTRA_STYLESHEET ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Doxygen_Templates/cmsis.css)
-SET(DOXYGEN_HTML_EXTRA_FILES Doxygen_Templates/tabs.css Doxygen_Templates/tab_topnav.png Build/example/MyProject.zip)
+SET(DOXYGEN_HTML_EXTRA_FILES Build/example/MyProject.zip)
 
 list(TRANSFORM DOXYGEN_INPUT PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Build/)
 list(TRANSFORM DOXYGEN_HTML_EXTRA_FILES PREPEND ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/)
@@ -26,8 +26,7 @@ configure_file(doxygen/Doxygen_Templates/cmsis.js.in ${DOXYGEN_OUTPUT_DIRECTORY}
 
 add_custom_target(buildmgr-docs
     COMMAND ${DOXYGEN_EXECUTABLE} doxygen/Build/Build.dxy
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/index.html ${DOXYGEN_OUTPUT_DIRECTORY}/index.html
-    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/Doxygen_Templates/search.css ${DOXYGEN_OUTPUT_DIRECTORY}/html/search/search.css)
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/index.html ${DOXYGEN_OUTPUT_DIRECTORY}/index.html)
 
 else()
 

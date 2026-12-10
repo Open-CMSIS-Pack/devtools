@@ -418,9 +418,8 @@ documentations, see build target suffix `-docs`.
 
 ```txt
 ☑️ Note:
-   The *-docs build targets require doxygen to be available. If CMake fails to
-   detect the correct version of doxygen a warning message appears and the build
-   targets are skipped.
+   The buildmgr-docs target requires Doxygen 1.18.0. If CMake cannot find
+   this version, it prints a warning and skips the target.
 ```
 
 To build the documentation for a specific component run the following in the
