@@ -6,8 +6,11 @@
  */
 
 #include "OpenCsdFormattedItmSession.h"
+#include "Messages.h"
 
 #include "OpenCsdTreeSession.h"
+#include "EtmTraceDecoder.h"
+#include "OpenCsdErrorController.h"
 #include "TraceStreamId.h"
 #include "common/trc_gen_elem.h"
 #include "interfaces/trc_data_rawframe_in_i.h"
@@ -55,6 +58,8 @@ public:
     std::rethrow_exception(error);
   }
 
+  bool failed() const noexcept { return m_error != nullptr; }
+
 private:
   std::exception_ptr m_error;
 };
@@ -63,9 +68,9 @@ private:
 class OpenCsdFormattedItmSession::GenericElementAdapter final : public ITrcGenElemIn {
 public:
   /** @brief Binds the external generic-element output and shared error state. */
-  GenericElementAdapter(ITrcGenElemIn& output, CallbackErrorState& errors)
+  GenericElementAdapter(ITrcGenElemIn& output, CallbackErrorState& errors, EtmTraceDecoder* etm)
     : m_output(output),
-      m_errors(errors)
+      m_errors(errors), m_etm(etm)
   {
   }
 
@@ -74,6 +79,9 @@ public:
                                    const OcsdTraceElement& element) noexcept override
   {
     try {
+      if (m_etm != nullptr && m_etm->contains(channel)) {
+        return m_etm->element(index, channel, element);
+      }
       return m_output.TraceElemIn(index, channel, element);
     } catch (...) {
       m_errors.captureCurrent();
@@ -84,6 +92,7 @@ public:
 private:
   ITrcGenElemIn& m_output;
   CallbackErrorState& m_errors;
+  EtmTraceDecoder* m_etm;
 };
 
 /** @brief Restores route identity omitted by OpenCSD's raw-packet monitor interface. */
@@ -119,9 +128,9 @@ class OpenCsdFormattedItmSession::RawFrameMonitor final : public ITrcRawFrameIn 
 public:
   /** @brief Indexes all configured normal source IDs. */
   RawFrameMonitor(const std::vector<TraceRouteIdentity>& routes, OpenCsdFormattedItmPacketSink& sink,
-                    CallbackErrorState& errors)
+                    CallbackErrorState& errors, EtmTraceDecoder* etm)
     : m_sink(sink),
-      m_errors(errors)
+      m_errors(errors), m_etm(etm)
   {
     for (const auto& route : routes) {
       m_routes[*route.traceBusId] = &route;
@@ -148,7 +157,11 @@ public:
     }
     if (m_routes[traceId] != nullptr) {
       try {
-        m_sink.formattedDataForRoute(*m_routes[traceId], index, static_cast<std::uint32_t>(dataSize));
+        if (m_etm != nullptr && m_etm->contains(traceId)) {
+          m_etm->receivedData(traceId, index, static_cast<std::uint32_t>(dataSize));
+        } else {
+          m_sink.formattedDataForRoute(*m_routes[traceId], index, static_cast<std::uint32_t>(dataSize));
+        }
       } catch (...) {
         m_errors.captureCurrent();
       }
@@ -241,6 +254,7 @@ private:
 
   OpenCsdFormattedItmPacketSink& m_sink;
   CallbackErrorState& m_errors;
+  EtmTraceDecoder* m_etm;
   std::array<const TraceRouteIdentity*, 128U> m_routes{};
   std::array<bool, 128U> m_reported{};
   std::array<std::optional<ocsd_trc_index_t>, 128U> m_pendingIndex{};
@@ -272,13 +286,14 @@ OpenCsdFormattedItmSession::OpenCsdFormattedItmSession(std::vector<TraceRouteIde
                                                        ITrcGenElemIn& elementOutput, ITraceErrorLog& errorLogger,
                                                        OpenCsdFormattedItmPacketSink& packetSink,
                                                        OpenCsdUnsupportedTraceIdSink unsupportedTraceIdSink,
-                                                       OpenCsdSkippedBytesSink skippedBytesSink)
-  : m_routes(validateRoutes(std::move(routes))),
+                                                       OpenCsdSkippedBytesSink skippedBytesSink,
+                                                       EtmTraceDecoder* etmDecoder)
+  : m_etmDecoder(etmDecoder), m_routes(validateRoutes(std::move(routes))),
     m_unsupportedTraceIdSink(std::move(unsupportedTraceIdSink)),
     m_skippedBytesSink(std::move(skippedBytesSink)),
     m_callbackErrors(std::make_unique<CallbackErrorState>()),
-    m_elementAdapter(std::make_unique<GenericElementAdapter>(elementOutput, *m_callbackErrors)),
-    m_rawFrameMonitor(std::make_unique<RawFrameMonitor>(m_routes, packetSink, *m_callbackErrors)),
+    m_elementAdapter(std::make_unique<GenericElementAdapter>(elementOutput, *m_callbackErrors, m_etmDecoder)),
+    m_rawFrameMonitor(std::make_unique<RawFrameMonitor>(m_routes, packetSink, *m_callbackErrors, m_etmDecoder)),
     m_treeSession(OCSD_TRC_SRC_FRAME_FORMATTED, kFormattedTreeFlags, errorLogger, *m_elementAdapter)
 {
   // OpenCSD reaches these overrides only through interfaces implemented in the
@@ -291,11 +306,21 @@ OpenCsdFormattedItmSession::OpenCsdFormattedItmSession(std::vector<TraceRouteIde
   m_treeSession.attachRawFrameMonitor(*m_rawFrameMonitor);
   m_packetMonitors.reserve(m_routes.size());
   for (const auto& route : m_routes) {
+    if (m_etmDecoder != nullptr && m_etmDecoder->contains(*route.traceBusId)) {
+      continue;
+    }
     m_packetMonitors.push_back(std::make_unique<RoutePacketMonitor>(route, packetSink, *m_callbackErrors));
     ITMConfig config(&kItmConfig);
     config.setTraceID(*route.traceBusId);
     m_treeSession.createDecoder(OCSD_BUILTIN_DCD_ITM, OCSD_CREATE_FLG_FULL_DECODER, config);
     m_treeSession.attachDecoderCallbacks(*route.traceBusId, *m_packetMonitors.back());
+  }
+  if (m_etmDecoder != nullptr) {
+    auto* errors = dynamic_cast<OpenCsdErrorController*>(&errorLogger);
+    if (errors == nullptr) {
+      throw std::invalid_argument(formatMessage(MessageId::EtmErrorControllerRequired));
+    }
+    m_etmDecoder->createDecoders(m_treeSession, *errors, m_routes);
   }
 }
 
@@ -304,7 +329,13 @@ OpenCsdFormattedItmSession::~OpenCsdFormattedItmSession() noexcept = default;
 ocsd_datapath_resp_t OpenCsdFormattedItmSession::pushData(ocsd_trc_index_t index, std::uint32_t size,
                                                           const std::uint8_t* data, std::uint32_t& processed)
 {
-  const auto response = m_treeSession.traceDataIn(OCSD_OP_DATA, index, size, data, &processed);
+  if (m_etmDecoder != nullptr) {
+    m_etmDecoder->beginOperation();
+  }
+  auto response = m_treeSession.traceDataIn(OCSD_OP_DATA, index, size, data, &processed);
+  if (m_etmDecoder != nullptr && processed != 0U && processed != size) {
+    response = OCSD_RESP_FATAL_SYS_ERR;
+  }
   m_receivedInput = m_receivedInput || processed > 0U;
   return completeOperation(response);
 }
@@ -316,21 +347,55 @@ ocsd_datapath_resp_t OpenCsdFormattedItmSession::flush()
   if (!m_receivedInput) {
     return OCSD_RESP_CONT;
   }
+  if (m_etmDecoder != nullptr) {
+    m_etmDecoder->beginOperation();
+  }
   return completeOperation(m_treeSession.traceDataIn(OCSD_OP_FLUSH, 0, 0, nullptr, nullptr));
 }
 
 ocsd_datapath_resp_t OpenCsdFormattedItmSession::resetRoute(std::uint8_t channel, ocsd_trc_index_t index)
 {
+  if (m_etmDecoder != nullptr) {
+    m_etmDecoder->beginOperation();
+    if (m_etmDecoder->contains(channel)) {
+      m_etmDecoder->resetRoute(channel, index);
+    }
+  }
   return completeOperation(m_treeSession.resetDecoder(channel, index));
+}
+
+bool OpenCsdFormattedItmSession::isRecoverableError(const OpenCsdErrorRecord& error) const noexcept
+{
+  if (error.channel.has_value() && ownsRouteRecovery(*error.channel)) {
+    return m_etmDecoder->isRecoverableError(error);
+  }
+  return OpenCsdItmSessionInterface::isRecoverableError(error);
+}
+
+bool OpenCsdFormattedItmSession::ownsRouteRecovery(std::uint8_t channel) const noexcept
+{
+  return m_etmDecoder != nullptr && m_etmDecoder->contains(channel);
+}
+
+bool OpenCsdFormattedItmSession::isSourceEndError(const OpenCsdErrorRecord& error) const noexcept
+{
+  return error.channel.has_value() && ownsRouteRecovery(*error.channel) && m_etmDecoder->isSourceEndError(error);
 }
 
 ocsd_datapath_resp_t OpenCsdFormattedItmSession::endOfTrace()
 {
+  if (m_etmDecoder != nullptr) {
+    m_etmDecoder->beginOperation();
+  }
   return completeOperation(m_treeSession.traceDataIn(OCSD_OP_EOT, 0, 0, nullptr, nullptr), true);
 }
 
 ocsd_datapath_resp_t OpenCsdFormattedItmSession::completeOperation(ocsd_datapath_resp_t response, bool endOfTrace)
 {
+  if (m_etmDecoder != nullptr) {
+    response = m_etmDecoder->completeOperation(m_callbackErrors->failed() ? OCSD_RESP_FATAL_SYS_ERR : response,
+                                               endOfTrace);
+  }
   m_callbackErrors->rethrow();
   m_rawFrameMonitor->completeOperation(m_unsupportedTraceIdSink, m_skippedBytesSink, endOfTrace);
   return response;

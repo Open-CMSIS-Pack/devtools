@@ -112,7 +112,8 @@ void TraceIssueReporter::reportError(const TraceEvent& event, const TraceIssueEv
     location.kind = RawDiagnosticLocation::Kind::InputProgress;
   }
   if (const auto* recovery = std::get_if<TraceRecovery>(&issue.message.data)) {
-    if (recovery->kind != TraceRecoveryKind::Generic) {
+    if (recovery->kind == TraceRecoveryKind::Consumed || recovery->kind == TraceRecoveryKind::Resumed ||
+        recovery->kind == TraceRecoveryKind::Unresolved) {
       location = rawLocationFor(event.route, recovery->startOffset);
       location.endOffset = recovery->endOffset;
       if (recovery->kind == TraceRecoveryKind::Resumed) {

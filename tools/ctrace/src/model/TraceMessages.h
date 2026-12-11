@@ -57,8 +57,10 @@ enum class TraceRecoveryKind {
   Consumed,
   Resumed,
   Unresolved,
+  EtmResumed,
+  EtmUnresolved,
 };
-/** @brief Describes recovery; formatted intervals include control bytes and other routes. */
+/** @brief Describes recovery; ETM origins do not establish a lost-byte count or a physical RAW interval. */
 struct TraceRecovery {
   TraceRecoveryKind kind = TraceRecoveryKind::Generic;
   std::uint64_t startOffset = 0;
@@ -169,6 +171,8 @@ enum class TraceSetupOperation {
   EmptyFormattedRoutes,
   InvalidFormattedRoute,
   DuplicateFormattedRoute,
+  CreateMemoryMapper,
+  AttachMemoryAccessor,
 };
 struct TraceSetupFailure {
   TraceSetupOperation operation = TraceSetupOperation::CreateTree;

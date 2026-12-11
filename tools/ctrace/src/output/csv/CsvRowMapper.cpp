@@ -8,6 +8,7 @@
 #include "CsvRowMapper.h"
 
 #include "CsvField.h"
+#include "DiagnosticMessages.h"
 #include "TraceEvent.h"
 #include "TraceMessages.h"
 #include "TraceSelection.h"
@@ -18,9 +19,11 @@
 #include <cstdint>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 /** @brief Identifies columns in the stable ctrace CSV schema. */
 enum class CsvColumn : std::size_t {
@@ -91,6 +94,123 @@ static std::string hexValue(std::uint64_t value, std::uint32_t widthBytes)
   }
   return "0x" + out;
 }
+
+/** @brief Renders the configured ETM schema while retaining legacy payload column meanings. */
+class EtmCsvRow final {
+public:
+  static std::string render(const CsvRow& fields, std::optional<EtmOutputMode> mode,
+                            const EtmTraceEvent* event = nullptr)
+  {
+    if (!mode.has_value()) {
+      if (event != nullptr) {
+        throw std::runtime_error(formatMessage(MessageId::CsvEtmModeRequired));
+      }
+      return renderCsvRow(fields);
+    }
+    std::vector<std::string> columns(fields.begin(), fields.end() - 1);
+    columns.insert(columns.begin() + Packet, "");
+    columns.resize(*mode == EtmOutputMode::Instructions ? 9U : 10U);
+    columns.push_back(fields.back());
+    if (event != nullptr) {
+      apply(columns, *event, *mode);
+    }
+    for (auto& field : columns) {
+      field = Csv::escapeField(field);
+    }
+    return joinColumns(columns);
+  }
+
+private:
+  enum Column : std::size_t { Type = 2U, Packet, Index, Value, Pc, Address, ExecutionOrSize, PacketBytes };
+
+  static std::string compactHex(std::uint64_t value)
+  {
+    std::ostringstream result;
+    result << "0x" << std::hex << value;
+    return result.str();
+  }
+
+  static std::string packetBytes(const std::vector<std::uint8_t>& bytes)
+  {
+    std::string result;
+    for (const auto byte : bytes) {
+      if (!result.empty()) {
+        result += ' ';
+      }
+      result += hexValue(byte, 1U).substr(2U);
+    }
+    return result;
+  }
+
+  static std::string escapeNote(std::string_view value)
+  {
+    std::string result;
+    for (const auto character : value) {
+      switch (character) {
+      case '\\': result += "\\\\"; break;
+      case ';': result += "\\;"; break;
+      case '\r': result += "\\r"; break;
+      case '\n': result += "\\n"; break;
+      default: result += character; break;
+      }
+    }
+    return result;
+  }
+
+  static std::string note(const EtmTraceEvent& event, EtmOutputMode mode)
+  {
+    std::string result;
+    const auto append = [&](std::string_view key, std::string_view value) {
+      if (!result.empty()) {
+        result += ';';
+      }
+      result += escapeNote(key) + '=' + escapeNote(value);
+    };
+    bool hasSize = false;
+    bool hasBytes = false;
+    for (const auto& [key, value] : event.fields) {
+      append(key, value);
+      hasSize = hasSize || key == "packet_size";
+      hasBytes = hasBytes || key == "packet_bytes";
+    }
+    if (mode == EtmOutputMode::Instructions) {
+      if (event.packetSize.has_value() && !hasSize) {
+        append("packet_size", std::to_string(*event.packetSize));
+      }
+      if (!event.packetBytes.empty() && !hasBytes) {
+        append("packet_bytes", packetBytes(event.packetBytes));
+      }
+    }
+    return result;
+  }
+
+  static void apply(std::vector<std::string>& columns, const EtmTraceEvent& event, EtmOutputMode mode)
+  {
+    columns[Type] = event.core == EtmCore::CortexM4 ? "ETMv3" : "ETMv4";
+    columns[Packet] = event.packet;
+    if (event.exception.has_value()) {
+      columns[Index] = std::to_string(*event.exception);
+    }
+    if (event.value.has_value()) {
+      columns[Value] = event.opcodeBytes == 0U ? compactHex(*event.value) : hexValue(*event.value, event.opcodeBytes);
+    }
+    if (event.pc.has_value()) {
+      columns[Pc] = hexValue(*event.pc, *event.pc > 0xffffffffU ? 8U : 4U);
+    }
+    if (event.address.has_value()) {
+      columns[Address] = hexValue(*event.address, *event.address > 0xffffffffU ? 8U : 4U);
+    }
+    if (mode == EtmOutputMode::Instructions) {
+      columns[ExecutionOrSize] = event.execution;
+    } else {
+      if (event.packetSize.has_value()) {
+        columns[ExecutionOrSize] = std::to_string(*event.packetSize);
+      }
+      columns[PacketBytes] = packetBytes(event.packetBytes);
+    }
+    columns.back() = note(event, mode);
+  }
+};
 
 /** @brief Writes one optional raw DWT address fragment using its original width. */
 static void writeDwtAddressFragment(CsvRow& row, CsvColumn target,
@@ -211,6 +331,11 @@ static void writePayloadColumns(CsvRow&, const TraceIssueEvent&)
 {
 }
 
+/** @brief Defers ETM payload mapping until the configured schema is available. */
+static void writePayloadColumns(CsvRow&, const EtmTraceEvent&)
+{
+}
+
 /** @brief Maps one semantic trace event to all CSV columns. */
 static CsvRow eventToCsvRow(const TraceEvent& event)
 {
@@ -233,17 +358,22 @@ static CsvRow eventToCsvRow(const TraceEvent& event)
   return row;
 }
 
-std::string CsvRowMapper::header()
+std::string CsvRowMapper::header(std::optional<EtmOutputMode> etmMode)
 {
+  if (etmMode.has_value()) {
+    return *etmMode == EtmOutputMode::Instructions
+        ? "cycles,stream,type,packet,index,value,pc,address,execution,note"
+        : "cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note";
+  }
   return joinColumns(kCsvColumnNames);
 }
 
-std::string CsvRowMapper::row(const TraceEvent& event)
+std::string CsvRowMapper::row(const TraceEvent& event, std::optional<EtmOutputMode> etmMode)
 {
-  return renderCsvRow(eventToCsvRow(event));
+  return EtmCsvRow::render(eventToCsvRow(event), etmMode, traceEventPayload<EtmTraceEvent>(event));
 }
 
-std::string CsvRowMapper::byteSkipRow(const TraceByteSkip& skipped)
+std::string CsvRowMapper::byteSkipRow(const TraceByteSkip& skipped, std::optional<EtmOutputMode> etmMode)
 {
   CsvRow row{};
   if (skipped.traceId.has_value()) {
@@ -251,21 +381,21 @@ std::string CsvRowMapper::byteSkipRow(const TraceByteSkip& skipped)
   }
   row[column(CsvColumn::Type)] = "info";
   row[column(CsvColumn::Note)] = formatTraceMessage(skipped, TraceMessageStyle::Compact);
-  return renderCsvRow(row);
+  return EtmCsvRow::render(row, etmMode);
 }
 
-std::string CsvRowMapper::rawTailRow(const TraceRawTail& tail)
+std::string CsvRowMapper::rawTailRow(const TraceRawTail& tail, std::optional<EtmOutputMode> etmMode)
 {
   CsvRow row{};
   row[column(CsvColumn::Type)] = "error";
   row[column(CsvColumn::Note)] = formatTraceMessage(tail, TraceMessageStyle::Compact);
-  return renderCsvRow(row);
+  return EtmCsvRow::render(row, etmMode);
 }
 
-std::string CsvRowMapper::decodeAbortRow(const TraceDecodeAbort& failure)
+std::string CsvRowMapper::decodeAbortRow(const TraceDecodeAbort& failure, std::optional<EtmOutputMode> etmMode)
 {
   CsvRow row{};
   row[column(CsvColumn::Type)] = "error";
   row[column(CsvColumn::Note)] = formatTraceMessage(failure, TraceMessageStyle::Compact);
-  return renderCsvRow(row);
+  return EtmCsvRow::render(row, etmMode);
 }

@@ -296,6 +296,254 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderPreservesOtherRoutesAndDrain
   EXPECT_EQ(sink.elements()[7].value, 'D');
 }
 
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderPreservesRoutesWithProtocolOwnedRecovery)
+{
+  const TraceRouteIdentity itmRoute{TraceRouteId{0U}, 1U};
+  const TraceRouteIdentity ownedRoute{TraceRouteId{1U}, 2U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->ownedRecoveryChannels.insert(2U);
+  script->recoverableError = [](const OpenCsdErrorRecord& error) {
+    return error.channel == 2U && error.code == OCSD_ERR_RET_STACK_OVERFLOW;
+  };
+  script->pushes.emplace_back(OCSD_RESP_FATAL_INVALID_DATA, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          softwareCallback(itmRoute, 2U, 0U, 'A'), softwareCallback(ownedRoute, 3U, 0U, 'X'),
+          errorObservation(OCSD_ERR_RET_STACK_OVERFLOW, 5U, 2U, "empty return stack", OCSD_ERR_SEV_WARN),
+          softwareCallback(ownedRoute, 6U, 0U, 'Y'), softwareCallback(itmRoute, 7U, 0U, 'B')});
+  script->flushes.emplace_back(OCSD_RESP_CONT, std::nullopt,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{softwareCallback(itmRoute, 8U, 0U, 'C')});
+  OpenCsdItmDecoder decoder({itmRoute, ownedRoute}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  EXPECT_NO_THROW(decoder.push(frame.data(), frame.size()));
+  EXPECT_EQ(decoder.finish().bytesIn, frame.size());
+  EXPECT_EQ(script->routeResetOrder, (std::vector<std::uint8_t>{2U}));
+  EXPECT_EQ(script->routeResetIndexes, (std::vector<ocsd_trc_index_t>{5U}));
+  EXPECT_EQ(script->flushCalls, 1U);
+  EXPECT_EQ(script->pushCalls, 1U);
+  EXPECT_FALSE(sink.hasIssue(TraceIssueCode::DataLoss));
+  ASSERT_EQ(sink.elements().size(), 5U);
+  EXPECT_EQ(sink.elements()[0].value, 'A');
+  EXPECT_EQ(sink.elements()[1].value, 'X');
+  EXPECT_EQ(sink.elements()[2].route, ownedRoute);
+  EXPECT_EQ(sink.elements()[2].issueSeverity, TraceIssueSeverity::Error);
+  EXPECT_EQ(sink.elements()[3].value, 'B');
+  EXPECT_EQ(sink.elements()[4].value, 'C');
+  const auto& diagnostic = std::get<TraceNativeDiagnostic>(sink.elements()[2].errorMessage.data);
+  EXPECT_EQ(diagnostic.errorCode, static_cast<int>(OCSD_ERR_RET_STACK_OVERFLOW));
+  EXPECT_TRUE(diagnostic.warning);
+  EXPECT_NE(diagnostic.nativeText.find("empty return stack"), std::string::npos);
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderKeepsItmWarningsOutsideOwnedRecovery)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 1U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->pushes.emplace_back(OCSD_RESP_WARN_CONT, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          errorObservation(OCSD_ERR_BAD_PACKET_SEQ, 5U, 1U, "warning only", OCSD_ERR_SEV_WARN)});
+  OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  EXPECT_NO_THROW(decoder.push(frame.data(), frame.size()));
+  EXPECT_EQ(decoder.finish().bytesIn, frame.size());
+  EXPECT_TRUE(script->routeResetOrder.empty());
+  EXPECT_EQ(script->flushCalls, 0U);
+  ASSERT_EQ(sink.elements().size(), 1U);
+  EXPECT_EQ(sink.elements().front().issueSeverity, TraceIssueSeverity::Warning);
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderKeepsFatalResponseAboveOwnedRecovery)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 2U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->ownedRecoveryChannels.insert(2U);
+  script->recoverableError = [](const OpenCsdErrorRecord& error) {
+    return error.channel == 2U && error.code == OCSD_ERR_COMMIT_PKT_OVERRUN;
+  };
+  script->pushes.emplace_back(OCSD_RESP_FATAL_SYS_ERR, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          errorObservation(OCSD_ERR_COMMIT_PKT_OVERRUN, 5U, 2U, "subordinate commit error")});
+  OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  try {
+    decoder.push(frame.data(), frame.size());
+    FAIL() << "a source-local error hid the fatal system response";
+  } catch (const OpenCsdFatalError& error) {
+    EXPECT_EQ(error.bytesProcessed(), frame.size());
+    EXPECT_NE(std::string(error.what()).find("system error"), std::string::npos);
+    EXPECT_EQ(std::string(error.what()).find("subordinate commit error"), std::string::npos);
+  }
+  EXPECT_TRUE(script->routeResetOrder.empty());
+  EXPECT_EQ(script->flushCalls, 0U);
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderRequiresRenewedQualificationAtEndOfTrace)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 2U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->ownedRecoveryChannels.insert(2U);
+  script->recoverableError = [state = script.get()](const OpenCsdErrorRecord& error) {
+    return state->endCalls == 0U && error.channel == 2U && error.code == OCSD_ERR_BAD_DECODE_PKT;
+  };
+  script->pushes.emplace_back(OCSD_RESP_CONT, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{softwareCallback(route, 2U, 0U, 'A')});
+  script->ends.emplace_back(OCSD_RESP_FATAL_INVALID_DATA, std::nullopt,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          errorObservation(OCSD_ERR_BAD_DECODE_PKT, 5U, 2U, "incomplete terminal packet")});
+  OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  decoder.push(frame.data(), frame.size());
+  EXPECT_THROW(static_cast<void>(decoder.finish()), OpenCsdFatalError);
+  EXPECT_TRUE(script->routeResetOrder.empty());
+  EXPECT_EQ(script->flushCalls, 0U);
+  ASSERT_EQ(sink.elements().size(), 2U);
+  EXPECT_EQ(sink.elements().front().value, 'A');
+  EXPECT_EQ(sink.elements().back().issueSeverity, TraceIssueSeverity::Error);
+  EXPECT_FALSE(sink.hasIssue(TraceIssueCode::DataLoss));
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderKeepsUnqualifiedWarningAboveOwnedRecovery)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 2U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->ownedRecoveryChannels.insert(2U);
+  script->recoverableError = [](const OpenCsdErrorRecord& error) {
+    return error.channel == 2U && error.code == OCSD_ERR_RET_STACK_OVERFLOW;
+  };
+  script->pushes.emplace_back(OCSD_RESP_FATAL_INVALID_DATA, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          errorObservation(OCSD_ERR_RET_STACK_OVERFLOW, 5U, 2U, "empty return stack", OCSD_ERR_SEV_WARN),
+          errorObservation(OCSD_ERR_UNSUPPORTED_ISA, 6U, 2U, "unsupported context", OCSD_ERR_SEV_WARN)});
+  OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  try {
+    decoder.push(frame.data(), frame.size());
+    FAIL() << "a qualified source error hid an unsupported context";
+  } catch (const OpenCsdFatalError& error) {
+    EXPECT_EQ(error.bytesProcessed(), frame.size());
+    EXPECT_NE(std::string(error.what()).find("unsupported context"), std::string::npos);
+  }
+  EXPECT_TRUE(script->routeResetOrder.empty());
+  EXPECT_EQ(script->flushCalls, 0U);
+  ASSERT_EQ(sink.elements().size(), 2U);
+  EXPECT_EQ(sink.elements()[0].issueSeverity, TraceIssueSeverity::Error);
+  EXPECT_EQ(sink.elements()[1].issueSeverity, TraceIssueSeverity::Error);
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderIsolatesQualifiedSourceEndErrors)
+{
+  for (const auto response : {OCSD_RESP_CONT, OCSD_RESP_WARN_CONT, OCSD_RESP_ERR_CONT,
+                              OCSD_RESP_FATAL_INVALID_DATA}) {
+    SCOPED_TRACE(static_cast<unsigned>(response));
+    const TraceRouteIdentity itmRoute{TraceRouteId{0U}, 1U};
+    const TraceRouteIdentity ownedRoute{TraceRouteId{1U}, 2U};
+    const std::array<std::uint8_t, 16U> frame{};
+    CollectingOpenCsdElementSink sink;
+    const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+    script->ownedRecoveryChannels.insert(2U);
+    script->sourceEndError = [](const OpenCsdErrorRecord& error) {
+      return error.channel == 2U && error.code == OCSD_ERR_DATA_DECODE_FATAL;
+    };
+    script->pushes.emplace_back(OCSD_RESP_CONT, 16U,
+        std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{softwareCallback(itmRoute, 2U, 0U, 'A')});
+    script->ends.emplace_back(response, std::nullopt,
+        std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+            errorObservation(OCSD_ERR_DATA_DECODE_FATAL, 5U, 2U, "confirmed incomplete terminal packet"),
+            softwareCallback(ownedRoute, 6U, 0U, 'X'), softwareCallback(itmRoute, 7U, 0U, 'B')});
+    OpenCsdItmDecoder decoder({itmRoute, ownedRoute}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                              OpenCsdSessionTestSupport::scriptedFactory(script));
+
+    decoder.push(frame.data(), frame.size());
+    EXPECT_EQ(decoder.finish().bytesIn, frame.size());
+    EXPECT_TRUE(script->routeResetOrder.empty());
+    EXPECT_EQ(script->flushCalls, 0U);
+    EXPECT_EQ(script->endCalls, 1U);
+    EXPECT_FALSE(sink.hasIssue(TraceIssueCode::DataLoss));
+    ASSERT_EQ(sink.elements().size(), 3U);
+    EXPECT_EQ(sink.elements()[0].value, 'A');
+    EXPECT_EQ(sink.elements()[1].route, ownedRoute);
+    EXPECT_EQ(sink.elements()[1].issueSeverity, TraceIssueSeverity::Error);
+    EXPECT_EQ(sink.elements()[2].route, itmRoute);
+    EXPECT_EQ(sink.elements()[2].value, 'B');
+  }
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderRejectsUnsafeSourceEndResponses)
+{
+  for (const auto response : {OCSD_RESP_WAIT, OCSD_RESP_WARN_WAIT, OCSD_RESP_ERR_WAIT,
+                              OCSD_RESP_FATAL_NOT_INIT, OCSD_RESP_FATAL_INVALID_OP,
+                              OCSD_RESP_FATAL_INVALID_PARAM, OCSD_RESP_FATAL_SYS_ERR}) {
+    SCOPED_TRACE(static_cast<unsigned>(response));
+    const TraceRouteIdentity itmRoute{TraceRouteId{0U}, 1U};
+    const TraceRouteIdentity ownedRoute{TraceRouteId{1U}, 2U};
+    const std::array<std::uint8_t, 16U> frame{};
+    CollectingOpenCsdElementSink sink;
+    const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+    script->ownedRecoveryChannels.insert(2U);
+    script->sourceEndError = [](const OpenCsdErrorRecord& error) {
+      return error.channel == 2U && error.code == OCSD_ERR_DATA_DECODE_FATAL;
+    };
+    script->ends.emplace_back(response, std::nullopt,
+        std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+            errorObservation(OCSD_ERR_DATA_DECODE_FATAL, 5U, 2U, "subordinate terminal packet error"),
+            softwareCallback(itmRoute, 7U, 0U, 'X')});
+    OpenCsdItmDecoder decoder({itmRoute, ownedRoute}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                              OpenCsdSessionTestSupport::scriptedFactory(script));
+
+    decoder.push(frame.data(), frame.size());
+    try {
+      static_cast<void>(decoder.finish());
+      FAIL() << "a source-local terminal error hid an unsafe EOT response";
+    } catch (const OpenCsdFatalError& error) {
+      EXPECT_EQ(error.bytesProcessed(), frame.size());
+      if (OCSD_DATA_RESP_IS_FATAL(response)) {
+        EXPECT_EQ(std::string(error.what()).find("subordinate terminal packet error"), std::string::npos);
+      }
+    }
+    EXPECT_TRUE(script->routeResetOrder.empty());
+    EXPECT_EQ(script->flushCalls, 0U);
+    EXPECT_EQ(script->endCalls, 1U);
+    EXPECT_FALSE(sink.hasIssue(TraceIssueCode::DataLoss));
+    EXPECT_TRUE(std::none_of(sink.elements().begin(), sink.elements().end(), [](const auto& element) {
+      return element.kind == OpenCsdTraceElement::Kind::Software;
+    }));
+  }
+}
+
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderRequiresEndPhaseForTerminalIsolation)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 2U};
+  const std::array<std::uint8_t, 16U> frame{};
+  CollectingOpenCsdElementSink sink;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  script->ownedRecoveryChannels.insert(2U);
+  script->sourceEndError = [](const OpenCsdErrorRecord&) { return true; };
+  script->pushes.emplace_back(OCSD_RESP_FATAL_INVALID_DATA, 16U,
+      std::vector<OpenCsdSessionTestSupport::ScriptedObservation>{
+          errorObservation(OCSD_ERR_DATA_DECODE_FATAL, 5U, 2U, "not an EOT operation")});
+  OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink,
+                            OpenCsdSessionTestSupport::scriptedFactory(script));
+
+  EXPECT_THROW(decoder.push(frame.data(), frame.size()), OpenCsdFatalError);
+  EXPECT_TRUE(script->routeResetOrder.empty());
+  EXPECT_EQ(script->flushCalls, 0U);
+  EXPECT_EQ(script->endCalls, 0U);
+}
+
 TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderMakesUnassignableFailureInputFatal)
 {
   const TraceRouteIdentity route1{TraceRouteId{0U}, 1U};
@@ -1623,6 +1871,11 @@ TEST(CtraceUnitTests, testOpenCsdItmSessionUsesRouteLocalResetForSingleInput)
   OpenCsdPacketCollector collector(TraceRouteIdentity{}, sink);
   OpenCsdErrorController errors;
   OpenCsdItmSession session(collector, errors);
+  OpenCsdErrorRecord terminal;
+  terminal.code = OCSD_ERR_DATA_DECODE_FATAL;
+  terminal.channel = 0U;
+  terminal.hasIndex = true;
+  EXPECT_FALSE(session.isSourceEndError(terminal));
 
   EXPECT_NE(errors.decide(session.resetRoute(0U, 37U)).action, OpenCsdErrorController::Action::Abort);
   EXPECT_THROW(session.resetRoute(1U, 38U), OpenCsdItmSessionError);

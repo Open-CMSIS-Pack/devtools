@@ -1,0 +1,14 @@
+diff --git a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+--- a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
++++ b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+@@ -111,6 +111,10 @@
+             if( (err.getErrorCode() == OCSD_ERR_BAD_PACKET_SEQ) ||
+                 (err.getErrorCode() == OCSD_ERR_INVALID_PCKT_HDR))
+             {
++                // An invalid ordinary packet must not reach the decoder as valid lookahead.
++                // Preserve explicit error types, and retain the original type in err_type otherwise.
++                if(!isBadPacket())
++                    m_curr_packet.SetErrType(ETM3_PKT_BAD_SEQUENCE);
+                 packet_error = true;
+                 // Send the packet to monitors before stopping on ERR_BAD_PKTS.
+                 m_process_state = SEND_PKT; 

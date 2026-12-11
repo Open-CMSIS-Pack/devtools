@@ -8,6 +8,7 @@
 #ifndef CTRACE_SRC_TRACERUN_TRACERUNCONFIG_H
 #define CTRACE_SRC_TRACERUN_TRACERUNCONFIG_H
 
+#include "EtmTraceConfig.h"
 #include "TraceStreamId.h"
 
 #include <array>
@@ -72,17 +73,23 @@ constexpr bool isDwtDataSize(std::uint64_t size)
   return size == 1U || size == 2U || size == 4U;
 }
 
+/** @brief Tests whether a reference selects an ETM protocol. */
+constexpr bool isEtmType(const std::string_view& type)
+{
+  return type == "etmv3" || type == "etmv4";
+}
+
 /** @brief Tests whether a trace source type is decoded in the first release. */
 constexpr bool supportsSource(const std::string_view& type)
 {
-  return type == "dwt" || type == "itm";
+  return type == "dwt" || type == "itm" || isEtmType(type);
 }
 
 /** @brief Tests whether ctrace consumes metadata for a reference type. */
 constexpr bool consumesReferenceMetadata(const std::string_view& type)
 {
-  return type == "dwt" || type == "event" || type == "exception" || type == "itm" || type == "pmu" ||
-         type == "overflow" || type == "pcsample" || type == "global_ts";
+  return type == "dwt" || type == "event" || type == "exception" || type == "itm" || isEtmType(type) || type == "pmu" ||
+         type == "overflow" || type == "pcsample" || type == "global_ts" || type == "trigger";
 }
 
 /** @brief Tests whether an ITM stimulus port number is valid. */
@@ -110,6 +117,29 @@ inline bool processorNamesMayBind(const std::optional<std::string>& left, const 
 
 } // namespace TraceRunSchema
 
+/** @brief Stores one capability value or ordered register write. */
+struct TraceRunRegister {
+  std::string name;
+  std::uint32_t value = 0U;
+  std::uint32_t mask = 0xffffffffU;
+  std::size_t line = 0U;
+};
+
+/** @brief Stores the disable writes for one processor. */
+struct TraceRunRegisterGroup {
+  std::optional<std::string> processorName;
+  std::vector<TraceRunRegister> registers;
+  std::size_t line = 0U;
+};
+
+/** @brief Stores read-only identification and capability metadata for one processor. */
+struct TraceRunCapabilities {
+  std::optional<std::string> processorName;
+  std::string core;
+  std::vector<TraceRunRegister> registers;
+  std::size_t line = 0U;
+};
+
 /** @brief Stores one parsed ctrace reference and its resolved routing metadata. */
 struct TraceRunReference {
   std::string ref;
@@ -128,8 +158,10 @@ struct TraceRunReference {
   // The reader retains the complete YAML value. CtraceRunMeta validates and
   // narrows it to the CoreSight ATB trace-ID domain.
   std::optional<std::uint32_t> stream;
-  // ITM channel or DWT comparator indices from the scalar/list index field.
+  // ITM channels, DWT comparators or protocol-specific ETM selectors.
   std::vector<std::uint32_t> indices;
+  std::vector<std::string> packets;
+  std::vector<TraceRunRegister> registers;
   // Index of the referenced ctrace-setup.data entry, derived from the
   // specified ref path form [<pname>/]data#<index>.
   std::optional<std::size_t> dataSetupIndex;
@@ -152,16 +184,43 @@ inline bool isDwtDataReference(const TraceRunReference& reference)
   return reference.type == "dwt" && reference.dataSetupIndex.has_value();
 }
 
+/** @brief Tests whether a DWT reference describes a start, stop or halt condition. */
+inline bool isDwtConditionReference(const TraceRunReference& reference)
+{
+  if (reference.type != "dwt") {
+    return false;
+  }
+  const auto separator = reference.ref.rfind('/');
+  const auto leaf = separator == std::string::npos ? std::string_view(reference.ref)
+                                                   : std::string_view(reference.ref).substr(separator + 1U);
+  constexpr std::array<std::string_view, 3U> prefixes{{"instructions:start#", "instructions:stop#", "tracehalt#"}};
+  for (const auto prefix : prefixes) {
+    if (leaf.size() <= prefix.size() || leaf.substr(0U, prefix.size()) != prefix) {
+      continue;
+    }
+    for (const auto character : leaf.substr(prefix.size())) {
+      if (character < '0' || character > '9') {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
 /** @brief Tests whether a reference has the fields needed for a decoded route. */
 inline bool hasConsumedRouteShape(const TraceRunReference& reference)
 {
+  if (isEtmType(reference.type)) {
+    return reference.stream.has_value();
+  }
   if (!supportsSource(reference.type) || reference.indices.empty()) {
     return false;
   }
   if (reference.type == "itm") {
     return true;
   }
-  return isDwtDataReference(reference);
+  return isDwtDataReference(reference) || isDwtConditionReference(reference);
 }
 
 /** @brief Tests whether a reference represents timestamp configuration. */
@@ -264,6 +323,9 @@ struct TraceRunConfig {
   std::optional<TraceRunFormat> traceFormat;
   std::vector<TraceRunReference> references;
   std::vector<TraceRunSetup> setups;
+  std::vector<TraceCodeImage> images;
+  std::vector<TraceRunCapabilities> capabilities;
+  std::vector<TraceRunRegisterGroup> disableRegisters;
 };
 
 #endif // CTRACE_SRC_TRACERUN_TRACERUNCONFIG_H

@@ -16,6 +16,7 @@
 
 class OpenCsdErrorController;
 class OpenCsdPacketCollector;
+struct OpenCsdErrorRecord;
 
 /** @brief Abstracts one OpenCSD ITM session for production use and tests. */
 class OpenCsdItmSessionInterface {
@@ -42,6 +43,14 @@ public:
    * cannot silently fall back to resetting the complete tree.
    */
   virtual ocsd_datapath_resp_t resetRoute(std::uint8_t channel, ocsd_trc_index_t index) = 0;
+  /** @brief States whether source-local reset/recovery has been qualified for this decoder chain. */
+  virtual bool supportsRouteRecovery(std::uint8_t) const noexcept { return true; }
+  /** @brief Qualifies a captured error using the affected protocol's recovery contract. */
+  virtual bool isRecoverableError(const OpenCsdErrorRecord& error) const noexcept;
+  /** @brief Identifies a failed source whose terminal packet does not invalidate other sources' EOT output. */
+  virtual bool isSourceEndError(const OpenCsdErrorRecord&) const noexcept { return false; }
+  /** @brief Reports whether the protocol owner tracks its own recovery interval and synchronization. */
+  virtual bool ownsRouteRecovery(std::uint8_t) const noexcept { return false; }
   /** @brief Signals the end of the current trace stream. */
   virtual ocsd_datapath_resp_t endOfTrace() = 0;
 };
