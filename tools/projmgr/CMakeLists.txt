@@ -12,8 +12,8 @@ include(FetchContent)
 FetchContent_Declare(
   debug-adapter-registry
   DOWNLOAD_EXTRACT_TIMESTAMP ON
-  URL https://github.com/Open-CMSIS-Pack/debug-adapter-registry/releases/download/v2.15.0/debug-adapter-registry.zip
-  URL_HASH SHA256=535c0c3cc231afcd87fe89662a1902a80a458bc013ad5506fba5d6c053aa9a8c
+  URL https://github.com/Open-CMSIS-Pack/debug-adapter-registry/releases/download/v2.16.0/debug-adapter-registry.zip
+  URL_HASH SHA256=a8e886c9ffb826b1d1a17fde8ccf81577e5958a7632de9cca9b60e2d20387b5a
 )
 FetchContent_MakeAvailable(debug-adapter-registry)
 file(COPY ${debug-adapter-registry_SOURCE_DIR}/schemas/debug-adapters.schema.json DESTINATION ${CMAKE_CURRENT_SOURCE_DIR}/schemas)
@@ -24,8 +24,8 @@ include(FetchContent)
 FetchContent_Declare(
   rpc-interface
   DOWNLOAD_EXTRACT_TIMESTAMP ON
-  URL https://github.com/Open-CMSIS-Pack/csolution-rpc/releases/download/v0.0.12/csolution-rpc.zip
-  URL_HASH SHA256=3f86d7dae1d78bbd5f28695d20bbe2c734f63741bab4cf9e22c156bbf74bfb21
+  URL https://github.com/Open-CMSIS-Pack/csolution-rpc/releases/download/v0.0.13/csolution-rpc.zip
+  URL_HASH SHA256=88176642824233034926e99a79e229cc5fb47a487d42fa77ca6df7e20affa740
 )
 FetchContent_MakeAvailable(rpc-interface)
 
@@ -36,7 +36,7 @@ SET(PROJMGR_SOURCE_FILES ProjMgr.cpp ProjMgrKernel.cpp ProjMgrCallback.cpp
   ProjMgrParser.cpp ProjMgrWorker.cpp ProjMgrGenerator.cpp ProjMgrXmlParser.cpp
   ProjMgrYamlParser.cpp ProjMgrLogger.cpp ProjMgrYamlSchemaChecker.cpp
   ProjMgrYamlEmitter.cpp ProjMgrUtils.cpp ProjMgrExtGenerator.cpp
-  ProjMgrCbuildBase.cpp ProjMgrCbuild.cpp ProjMgrCbuildIdx.cpp
+  ProjMgrCbuildBase.cpp ProjMgrCbuild.cpp ProjMgrCbuildIdx.cpp ProjMgrCmakePresets.cpp
   ProjMgrCbuildGenIdx.cpp ProjMgrCbuildPack.cpp ProjMgrCbuildSet.cpp
   ProjMgrCbuildRun.cpp ProjMgrRunDebug.cpp
   ProjMgrCbuildMlops.cpp ProjMgrMlops.cpp

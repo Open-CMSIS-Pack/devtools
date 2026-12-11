@@ -11,6 +11,7 @@
 #include "CrossPlatformUtils.h"
 #include "RteFsUtils.h"
 #include "gtest/gtest.h"
+#include "yaml-cpp/yaml.h"
 
 #include <fstream>
 
@@ -30,11 +31,104 @@ TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_Pass) {
   EXPECT_TRUE(GetErrors().empty());
 }
 
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_WestInvalidCompilerFilter) {
+  const string filename = testoutput_folder + "/west-compiler.csolution.yml";
+  {
+    ofstream fileStream(filename);
+    fileStream << "solution:\n"
+      "  target-types:\n"
+      "    - type: CM0\n"
+      "      west-defs:\n"
+      "        - VALUE: y\n"
+      "          for-compiler: 42\n";
+  }
+  EXPECT_FALSE(Validate(filename));
+  RteFsUtils::RemoveFile(filename);
+}
+
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_LinkTimeOptimize) {
+  struct TestCase {
+    string suffix;
+    string yaml;
+    int line;
+    int indent;
+  };
+  const TestCase testCases[] = {
+    { "csolution", "solution:\n  target-types:\n    - type: CM0\n", 4, 6 },
+    { "cproject", "project:\n  groups:\n    - group: Source\n      files:\n"
+      "        - file: main.c\n", 6, 10 },
+  };
+  for (const auto& [suffix, yaml, line, indent] : testCases) {
+    const string filename = testoutput_folder + "/lto." + suffix + ".yml";
+    const string marker = yaml + string(indent, ' ') + "link-time-optimize:";
+    for (const string value : { "true", "false" }) {
+      SCOPED_TRACE(suffix + ": " + value);
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(filename, marker + " " + value + "\n"));
+      EXPECT_FALSE(Validate(filename));
+      const auto& errors = GetErrors();
+      EXPECT_EQ(1U, errors.size());
+      if (!errors.empty()) {
+        EXPECT_EQ(line, errors.front().m_line);
+        EXPECT_EQ(indent + 1, errors.front().m_col);
+      }
+    }
+    for (const auto& validYaml : { yaml, marker + "\n" }) {
+      SCOPED_TRACE(validYaml);
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(filename, validYaml));
+      EXPECT_TRUE(Validate(filename));
+      EXPECT_TRUE(GetErrors().empty());
+    }
+  }
+
+  const string filename = testoutput_folder + "/lto-group.cbuild.yml";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(filename,
+    "build:\n"
+    "  generated-by: csolution\n"
+    "  groups:\n"
+    "    - group: Source\n"
+    "      link-time-optimize: true\n"));
+  EXPECT_TRUE(ValidateFile(filename, schema_folder + "/cbuild.schema.json"));
+  EXPECT_TRUE(GetErrors().empty());
+}
+
 TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_Empty_Object) {
   const string& filename = testinput_folder + "/TestProject/test_empty_object.cproject.yml";
 
   EXPECT_TRUE(Validate(filename));
   EXPECT_TRUE(GetErrors().empty());
+}
+
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_LayerPattern) {
+  const vector<pair<string, bool>> testCases = {
+    { "test.clayer.yml", true },
+    { "test.clayer.yaml", true },
+    { "../path.with+symbols/test.clayer.yml", true },
+    { "../path.with+symbols/test.clayer.yaml", true },
+    { "$variable$", true },
+    { "$Layer_Path$/test.clayer.yml", true },
+    { "test.yml", false },
+    { "test.cproject.yml", false },
+    { "test.clayer.yml.bak", false },
+    { "test.layer.clayer.yml", false },
+    { "../layers/test+layer.clayer.yml", false },
+    { "$variable", false },
+    { "variable$", false },
+    { "$$", false },
+    { "$one$two$", false },
+    { "", true },
+  };
+  const string filename = testoutput_folder + "/layer-pattern.cproject.yml";
+  for (const auto& [layer, expected] : testCases) {
+    {
+      ofstream fileStream(filename);
+      fileStream << "project:\n"
+        "  layers:\n"
+        "    - layer: '" << layer << "'\n";
+    }
+    EXPECT_EQ(expected, Validate(filename)) << "layer: " << layer;
+    EXPECT_EQ(expected, GetErrors().empty()) << "layer: " << layer;
+  }
+  RteFsUtils::RemoveFile(filename);
 }
 
 TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_Fail) {
@@ -645,4 +739,66 @@ TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_CbuildRun) {
             });
         EXPECT_TRUE(errList.end() != errItr);
     }
+}
+
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_StdioRttFiles) {
+  const auto debugger = YAML::Load(R"(
+name: CMSIS-DAP
+stdio:
+  - mode: file
+    file-in: ../stdio.in
+    file-out: ../stdio.out
+rtt:
+  - channel:
+      - number: 2
+        mode: file
+        file-in: ../rtt2.in
+        file-out: ../rtt2.out
+      - number: 3
+        mode: file
+)");
+  for (const auto& extension : { "csolution", "cbuild-run" }) {
+    YAML::Node root;
+    YAML::Node debugNode;
+    if (string(extension) == "csolution") {
+      root = YAML::Load("solution: {target-types: [{type: SingleCore, target-set: [{set: null}]}]}");
+      root["solution"]["target-types"][0]["target-set"][0]["debugger"] = YAML::Clone(debugger);
+      debugNode.reset(root["solution"]["target-types"][0]["target-set"][0]["debugger"]);
+    }
+    else {
+      root = YAML::Load("cbuild-run: {generated-by: test, output: [{file: test.elf, type: elf, load: image+symbols}]}");
+      root["cbuild-run"]["debugger"] = YAML::Clone(debugger);
+      debugNode.reset(root["cbuild-run"]["debugger"]);
+    }
+    const string filename = testoutput_folder + "/stdio-rtt." + extension + ".yml";
+    const auto validate = [&]() {
+      stringstream content;
+      content << root;
+      EXPECT_TRUE(RteFsUtils::CreateTextFile(filename, content.str()));
+      return Validate(filename);
+    };
+    EXPECT_TRUE(validate());
+    debugNode["telnet"] = YAML::Clone(debugNode["stdio"]);
+    debugNode.remove("stdio");
+    EXPECT_TRUE(validate());
+    debugNode["telnet"][0]["mode"] = "rtt";
+    EXPECT_FALSE(validate());
+    debugNode["telnet"][0]["mode"] = "file";
+    for (const auto& key : { "file-in", "file-out" }) {
+      debugNode["telnet"][0][key] = 123;
+      EXPECT_FALSE(validate());
+      debugNode["telnet"][0][key] = "capture";
+      debugNode["rtt"][0]["channel"][0][key] = 123;
+      EXPECT_FALSE(validate());
+      debugNode["rtt"][0]["channel"][0][key] = "capture";
+    }
+    debugNode["stdio"] = YAML::Clone(debugNode["telnet"]);
+    debugNode.remove("telnet");
+    debugNode["stdio"][0]["mode"] = "rtt";
+    EXPECT_FALSE(validate());
+    debugNode["stdio"][0]["mode"] = "file";
+    debugNode["rtt"][0]["channel"][0]["mode"] = "invalid";
+    EXPECT_FALSE(validate());
+    EXPECT_TRUE(RteFsUtils::RemoveFile(filename));
+  }
 }

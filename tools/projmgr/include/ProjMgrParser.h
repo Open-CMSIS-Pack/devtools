@@ -136,16 +136,19 @@ struct MemoryItem {
 };
 
 /**
- * @brief telnet item containing
+ * @brief stdio item containing
  *        mode
  *        port
- *        file
+ *        legacy output file
+ *        input and output files
  *        pname
 */
-struct TelnetItem {
+struct StdioItem {
   std::string mode;
   std::string port;
   std::string file;
+  std::string fileIn;
+  std::string fileOut;
   std::string pname;
 };
 
@@ -182,6 +185,24 @@ struct CustomItem {
   std::vector<std::pair<std::string, CustomItem>> map;
 };
 
+// Keep RTT configuration extensible, processing file paths separately from
+// the remaining channel and control-block properties, as for trace options.
+struct RttChannelItem {
+  std::string fileIn;
+  std::string fileOut;
+  CustomItem custom;
+};
+
+struct RttItem {
+  std::vector<RttChannelItem> channels;
+  CustomItem custom;
+};
+
+struct TraceItem {
+  std::string file;
+  CustomItem custom;
+};
+
 /**
  * @brief debugger item containing
  *        name of debug configuration
@@ -190,7 +211,7 @@ struct CustomItem {
  *        debug configuration file
  *        device settings
  *        start pname
- *        telnet options
+ *        stdio options
  *        systemview options
  *        custom properties
 */
@@ -201,7 +222,9 @@ struct DebuggerItem {
   std::string dbgconf;
   std::map<std::string, std::string> deviceSettings;
   std::string startPname;
-  std::vector<TelnetItem> telnet;
+  std::vector<StdioItem> stdio;
+  std::vector<RttItem> rtt;
+  std::vector<TraceItem> trace;
   SystemViewItem systemView;
   CustomItem custom;
 };
@@ -238,6 +261,11 @@ struct TargetSetItem {
   std::string info;
   std::vector<ImageItem> images;
   DebuggerItem debugger;
+};
+
+struct WestDefineItem {
+  std::vector<std::string> defines;
+  std::vector<std::string> forCompiler;
 };
 
 /**
@@ -277,7 +305,7 @@ struct BuildType {
   ProcessorItem processor;
   std::vector<std::pair<std::string, std::string>> variables;
   std::vector<ContextName> contextMap;
-  std::vector<std::string> westDefs;
+  std::vector<WestDefineItem> westDefines;
 };
 
 /**
@@ -513,7 +541,8 @@ struct WestDesc {
   std::string app;
   std::string board;
   std::string device;
-  std::vector<std::string> westDefs;
+  std::vector<std::string> resolvedWestDefines;
+  std::vector<WestDefineItem> westDefines;
   std::vector<std::string> westOpt;
 };
 
@@ -531,6 +560,8 @@ struct CmakeDesc {
   std::string generator;
   std::vector<std::string> configure;
   std::string target;
+  std::string configurePreset;
+  std::string buildPreset;
   std::vector<CmakeImage> images;
   std::string device;
 };
@@ -783,12 +814,12 @@ struct GdbServerDefaults {
 };
 
 /**
- * @brief telnet defaults item containing
- *        telnet port
- *        telnet mode
+ * @brief stdio defaults item containing
+ *        stdio port
+ *        stdio mode
  *        active flag
 */
-struct TelnetDefaults {
+struct StdioDefaults {
   std::string port;
   std::string mode;
   bool active = false;
@@ -797,14 +828,14 @@ struct TelnetDefaults {
 /**
  * @brief debug-adapter defaults item containing
  *        gdbserver defaults
- *        telnet defaults
+ *        stdio defaults
  *        systemview defaults
  *        debug protocol(jtag or swd)
  *        debug clock speed
 */
 struct DebugAdapterDefaultsItem {
   GdbServerDefaults gdbserver;
-  TelnetDefaults telnet;
+  StdioDefaults stdio;
   std::string protocol;
   std::string clock;
   CustomItem custom;

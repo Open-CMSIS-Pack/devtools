@@ -2830,6 +2830,17 @@ TEST_F(ProjMgrUnitTests, ListPacksLatest) {
   EXPECT_EQ(latestPacks, expected);
 }
 
+TEST_F(ProjMgrUnitTests, ListPacksRequiredWithoutRequirements) {
+  StdStreamRedirect streamRedirect;
+  vector<string> packs;
+  ASSERT_TRUE(m_worker.ParseContextSelection({}));
+  m_worker.SetLoadPacksPolicy(LoadPacksPolicy::REQUIRED);
+
+  EXPECT_FALSE(m_worker.ListPacks(packs, false, false, ""));
+  EXPECT_TRUE(packs.empty());
+  EXPECT_EQ("error csolution: required packs must be specified\n", streamRedirect.GetErrorString());
+}
+
 TEST_F(ProjMgrUnitTests, ListBoards) {
   set<string> expected = {
     "Keil::RteTest Dummy board:1.2.3 (ARM::RteTest_DFP@0.2.0)"
@@ -3004,6 +3015,19 @@ TEST_F(ProjMgrUnitTests, GetInstalledPacks) {
   EXPECT_TRUE(pdscFiles.empty());
 
   EXPECT_TRUE(m_worker.LoadAllRelevantPacks());
+
+  kernel->SetCmsisPackRoot(cmsisPackRoot);
+}
+
+TEST_F(ProjMgrUnitTests, LoadPacksEmptyPackRoot) {
+  StdStreamRedirect streamRedirect;
+  ASSERT_TRUE(m_worker.InitializeModel());
+  auto kernel = ProjMgrKernel::Get();
+  const string cmsisPackRoot = kernel->GetCmsisPackRoot();
+  kernel->SetCmsisPackRoot("");
+
+  EXPECT_FALSE(m_worker.LoadAllRelevantPacks());
+  EXPECT_EQ("error csolution: parsing installed packs failed\n", streamRedirect.GetErrorString());
 
   kernel->SetCmsisPackRoot(cmsisPackRoot);
 }
@@ -5080,6 +5104,7 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_ListEnvironment) {
 
 TEST_F(ProjMgrUnitTests, RunProjMgr_ContextMap) {
   char* argv[8];
+  StdStreamRedirect streamRedirect;
   const string& csolution = testinput_folder + "/TestSolution/ContextMap/context-map.csolution.yml";
   argv[1] = (char*)"convert";
   argv[2] = (char*)csolution.c_str();
@@ -5089,6 +5114,7 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_ContextMap) {
   argv[6] = (char*)testoutput_folder.c_str();
   argv[7] = (char*)"--cbuildgen";
   EXPECT_EQ(0, RunProjMgr(8, argv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("warning csolution: 'context-map' is deprecated"));
 
   // Check generated cbuild YMLs
   ProjMgrTestEnv::CompareFile(testoutput_folder + "/project1.Debug+RteTest_ARMCM3.cbuild.yml",
@@ -5129,13 +5155,11 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_UpdateRte) {
 
   // Check info message
   const string expected = "\
-info csolution: config files for each component:\n\
-  :\n\
-    - .*/TestSolution/.cmsis/test\\+CM0.dbgconf \\(base@0.0.2\\)\n\
-  ARM::Device:Startup&RteTest Startup@2.0.3:\n\
-    - .*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/ARMCM0_ac6.sct \\(base@1.0.0\\)\n\
-    - .*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/startup_ARMCM0.c \\(base@2.0.1\\) \\(update@2.0.3\\)\n\
-    - .*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/system_ARMCM0.c \\(base@1.0.0\\)\n\
+info csolution: config files\n\
+[^\\s-].*/TestSolution/.cmsis/test\\+CM0.dbgconf \\(base@0.0.2\\)\n\
+[^\\s-].*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/ARMCM0_ac6.sct \\(base@1.0.0\\) - component: ARM::Device:Startup&RteTest Startup@2.0.3\n\
+[^\\s-].*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/startup_ARMCM0.c \\(base@2.0.1\\) \\(update@2.0.3\\) - component: ARM::Device:Startup&RteTest Startup@2.0.3\n\
+[^\\s-].*/TestSolution/TestProject1/RTE/Device/RteTest_ARMCM0/system_ARMCM0.c \\(base@1.0.0\\) - component: ARM::Device:Startup&RteTest Startup@2.0.3\n\
 ";
 
   auto outStr = streamRedirect.GetOutString();
@@ -6184,6 +6208,59 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_ValidateContextSpecificPacksMissing) {
   EXPECT_NE(string::npos, errStr.find(expectedErr2));
 }
 
+TEST_F(ProjMgrUnitTests, RunProjMgr_ValidateContextSpecificPacksBroken) {
+  char* argv[5];
+  StdStreamRedirect streamRedirect;
+  const string packRoot = testoutput_folder + "/BrokenPackRoot";
+  ASSERT_TRUE(RteFsUtils::CopyTree(testcmsispack_folder, packRoot));
+  ASSERT_TRUE(RteFsUtils::CopyTree(testinput_folder + "/TestSolution/BrokenPack", packRoot));
+  const string originalPackRoot = CrossPlatformUtils::GetEnv("CMSIS_PACK_ROOT");
+  CrossPlatformUtils::SetEnv("CMSIS_PACK_ROOT", packRoot);
+  const string& csolution = testinput_folder + "/TestSolution/pack_broken.csolution.yml";
+  string expectedErr1 = "error csolution: required pack: ARM::Missing_DFP@0.0.9 not installed";
+  string expectedErr2 = "Error R802: Error parsing XML file: " + packRoot +
+    "/SomeVendor/ErrorPack/0.0.1/SomeVendor.ErrorPack.pdsc";
+
+  argv[1] = (char*)"convert";
+  argv[2] = (char*)"--solution";
+  argv[3] = (char*)csolution.c_str();
+  argv[4] = (char*)"--cbuildgen";
+  EXPECT_EQ(1, RunProjMgr(5, argv, 0));
+  string errStr = streamRedirect.GetErrorString();
+  EXPECT_NE(string::npos, errStr.find(expectedErr1));
+  EXPECT_NE(string::npos, errStr.find(expectedErr2));
+  EXPECT_EQ(string::npos, errStr.find("required pack: SomeVendor::ErrorPack@0.0.1 not installed"));
+
+  // A broken installed pack must not trigger installation as a missing pack.
+  streamRedirect.ClearStringStreams();
+  argv[1] = (char*)"list";
+  argv[2] = (char*)"packs";
+  argv[3] = (char*)csolution.c_str();
+  argv[4] = (char*)"--missing";
+  EXPECT_EQ(0, RunProjMgr(5, argv, 0));
+  EXPECT_EQ("ARM::Missing_DFP@0.0.9\n", streamRedirect.GetOutString());
+
+  // Listing a context that requires a broken pack must fail with its parsing error.
+  streamRedirect.ClearStringStreams();
+  char* listPackArgs[] = { (char*)"csolution", (char*)"list", (char*)"packs",
+    (char*)csolution.c_str(), (char*)"--context", (char*)"test1+Gen" };
+  EXPECT_EQ(1, RunProjMgr(6, listPackArgs, 0));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(expectedErr2));
+  EXPECT_EQ(string::npos, streamRedirect.GetErrorString().find("not installed"));
+  EXPECT_TRUE(streamRedirect.GetOutString().empty());
+
+  // Loading unrelated installed packs must still leave the solution usable.
+  streamRedirect.ClearStringStreams();
+  const string unrelatedSolution = testinput_folder + "/TestRpc/minimal.csolution.yml";
+  char* listArgs[] = { (char*)"csolution", (char*)"list", (char*)"devices",
+    (char*)unrelatedSolution.c_str(), (char*)"--load", (char*)"all",
+    (char*)"--filter", (char*)"RteTest_ARMCM4_NOFP" };
+  EXPECT_EQ(0, RunProjMgr(8, listArgs, 0));
+  EXPECT_NE(string::npos, streamRedirect.GetOutString().find("ARM::RteTest_ARMCM4_NOFP"));
+  EXPECT_EQ(string::npos, streamRedirect.GetErrorString().find("Error R802"));
+  CrossPlatformUtils::SetEnv("CMSIS_PACK_ROOT", originalPackRoot);
+}
+
 TEST_F(ProjMgrUnitTests, RunProjMgr_cbuild_files_with_errors_node) {
   char* argv[8];
   StdStreamRedirect streamRedirect;
@@ -6842,7 +6919,7 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_MultiBundleComponent) {
 }
 
 TEST_F(ProjMgrUnitTests, RunProjMgr_ListPacks_ContextSet) {
-  char* argv[6];
+  char* argv[7];
   StdStreamRedirect streamRedirect;
   const string& csolution = testinput_folder + "/TestSolution/contexts.csolution.yml";
 
@@ -6856,6 +6933,27 @@ TEST_F(ProjMgrUnitTests, RunProjMgr_ListPacks_ContextSet) {
 
   auto outStr = streamRedirect.GetOutString();
   EXPECT_NE(outStr.find("ARM::RteTest_DFP@0.2.0"), string::npos);
+  const string warning = "warning csolution: '--context-set' is deprecated, use 'target-set' instead\n";
+  auto errStr = streamRedirect.GetErrorString();
+  EXPECT_NE(string::npos, errStr.find(warning));
+  EXPECT_EQ(errStr.find(warning), errStr.rfind(warning));
+
+  streamRedirect.ClearStringStreams();
+  argv[5] = (char*)"--context-set";
+  EXPECT_EQ(0, RunProjMgr(6, argv, 0));
+  EXPECT_NE(string::npos, streamRedirect.GetOutString().find("ARM::RteTest_DFP@0.2.0"));
+  errStr = streamRedirect.GetErrorString();
+  EXPECT_NE(string::npos, errStr.find(warning));
+  EXPECT_EQ(errStr.find(warning), errStr.rfind(warning));
+
+  streamRedirect.ClearStringStreams();
+  argv[6] = (char*)"--quiet";
+  EXPECT_EQ(0, RunProjMgr(7, argv, 0));
+  EXPECT_TRUE(streamRedirect.GetErrorString().empty());
+
+  streamRedirect.ClearStringStreams();
+  EXPECT_EQ(0, RunProjMgr(5, argv, 0));
+  EXPECT_EQ(string::npos, streamRedirect.GetErrorString().find("'--context-set' is deprecated"));
 }
 
 TEST_F(ProjMgrUnitTests, RunProjMgr_ListPacks_LockedOption) {
@@ -6967,15 +7065,19 @@ TEST_F(ProjMgrUnitTests, ConfigFilesUpdate) {
 
   // --no-update-rte
   std::vector<std::tuple<std::string, int, std::string, std::string>> testDataVector1 = {
-    { "BaseUnknown", 0, "warning csolution: file '.*/startup_ARMCM3.c.base' not found; base version unknown",                                                     "missing base"       },
-    { "Patch",       0, "warning csolution: update suggested for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'; use --update-rte",   "update suggested"   },
-    { "Minor",       0, "warning csolution: update recommended for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'; use --update-rte", "update recommended" },
-    { "Major",       1, "error csolution: update required for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'; use --update-rte",      "update required"    },
-    { "Missing",     1, "error csolution: file '.*/startup_ARMCM3.c' not found; use --update-rte",                                                                "missing file"       },
+    { "BaseUnknown", 0, "warning csolution: file '.*/startup_ARMCM3.c.base' not found; base version unknown",                                   "missing base"       },
+    { "Patch",       0, "warning csolution: update suggested for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'",   "update suggested"   },
+    { "Minor",       0, "warning csolution: update recommended for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'", "update recommended" },
+    { "Major",       1, "error csolution: update required for file '.*/startup_ARMCM3.c' from component 'Device:Startup&RteTest Startup'",      "update required"    },
+    { "Missing",     1, "error csolution: file '.*/startup_ARMCM3.c' not found; use --update-rte",                                              "missing file"       },
   };
 
   for (const auto& [build, errCode, errMsg, status] : testDataVector1) {
+    SCOPED_TRACE(build);
     const string contextOption = "." + build;
+    const string updateFile = testinput_folder + "/TestSolution/ConfigFilesUpdate/" + build +
+      "/Device/RteTest_ARMCM3/startup_ARMCM3.c.update@2.0.3";
+    ASSERT_FALSE(RteFsUtils::Exists(updateFile));
     streamRedirect.ClearStringStreams();
     argv[3] = (char*)"--no-update-rte";
     argv[4] = (char*)"-c";
@@ -6986,6 +7088,13 @@ TEST_F(ProjMgrUnitTests, ConfigFilesUpdate) {
     const YAML::Node& cbuild = YAML::LoadFile(testinput_folder +
       "/TestSolution/ConfigFilesUpdate/out/config/RteTest_ARMCM3/" + build + "/config." + build + "+RteTest_ARMCM3.cbuild.yml");
     EXPECT_EQ(status, cbuild["build"]["components"][0]["files"][3]["status"].as<string>());
+    if (build == "Patch" || build == "Minor" || build == "Major") {
+      ASSERT_TRUE(RteFsUtils::Exists(updateFile));
+      EXPECT_TRUE(RteFsUtils::CmpFiles(updateFile,
+        testcmsispack_folder + "/ARM/RteTest_DFP/0.2.0/Device/ARM/ARMCM3/Source/startup_ARMCM3.c"));
+    } else {
+      EXPECT_FALSE(RteFsUtils::Exists(updateFile));
+    }
   }
 
   // --update-rte
@@ -7274,6 +7383,171 @@ TEST_F(ProjMgrUnitTests, TestRunDebugMulticore) {
     testinput_folder + "/TestRunDebug/ref/run-debug+TestHW3.cbuild-run.yml");
 }
 
+TEST_F(ProjMgrUnitTests, TestRunDebugTrace) {
+  const string csolution = testinput_folder + "/TestRunDebug/trace.csolution.yml";
+  ASSERT_TRUE(RteFsUtils::Exists(csolution)) << "Missing test fixture: " << csolution;
+  const string cproject = testinput_folder + "/TestRunDebug/trace.cproject.yml";
+  ASSERT_TRUE(RteFsUtils::Exists(cproject)) << "Missing test fixture: " << cproject;
+  const string debugAdaptersPath = etc_folder + "/debug-adapters.yml";
+  auto debugAdapters = YAML::LoadFile(debugAdaptersPath);
+  bool adapterFound = false;
+  for (auto adapter : debugAdapters["debug-adapters"]) {
+    if (adapter["name"].as<string>() == "CMSIS-DAP@pyOCD") {
+      adapter["defaults"]["trace"][0]["trace-buffer"] = "adapter-default";
+      adapterFound = true;
+    }
+  }
+  ASSERT_TRUE(adapterFound);
+  stringstream adapterContent;
+  adapterContent << debugAdapters;
+  for (const auto& output : { testinput_folder + "/TestRunDebug", testoutput_folder }) {
+    const string backup = RteFsUtils::BackupFile(debugAdaptersPath);
+    ASSERT_FALSE(backup.empty());
+    const bool written = RteFsUtils::CreateTextFile(debugAdaptersPath, adapterContent.str());
+    StdStreamRedirect streamRedirect;
+    char* argv[7] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+      (char*)"--active", (char*)"SingleCore", (char*)"--output", (char*)output.c_str() };
+    const auto result = written ? RunProjMgr(7, argv, m_envp) : -1;
+    error_code ec;
+    fs::copy_file(backup, debugAdaptersPath, fs::copy_options::overwrite_existing, ec);
+    ASSERT_FALSE(ec) << ec.message();
+    EXPECT_TRUE(RteFsUtils::RemoveFile(backup));
+    ASSERT_TRUE(written);
+    ASSERT_EQ(0, result) << streamRedirect.GetErrorString();
+    const auto cbuildrun = YAML::LoadFile(output + "/out/trace+SingleCore.cbuild-run.yml");
+    const auto trace = cbuildrun["cbuild-run"]["debugger"]["trace"];
+    ASSERT_EQ(3, trace.size());
+    EXPECT_EQ("trace/SingleCore/trace.SWO.raw", trace[0]["file"].as<string>());
+    EXPECT_TRUE(trace[0]["swo-uart"].IsNull());
+    EXPECT_EQ(120000000, trace[0]["input-clock"].as<unsigned long long>());
+    EXPECT_EQ(RteFsUtils::RelativePath(testinput_folder + "/TestRunDebug/captures/trace.TB_MTB.raw",
+      output + "/out"), trace[1]["file"].as<string>());
+    EXPECT_EQ("MTB", trace[1]["trace-buffer"].as<string>());
+    EXPECT_FALSE(trace[2]["file"].IsDefined());
+    EXPECT_TRUE(trace[2]["trace-buffer"].IsNull());
+    EXPECT_EQ(5555, trace[2]["server-port"].as<unsigned>());
+  }
+
+  const string invalidSolution = testinput_folder + "/TestRunDebug/trace-invalid.csolution.yml";
+  auto root = YAML::LoadFile(csolution);
+  root["solution"]["target-types"][0]["target-set"][0]["debugger"]["trace"][0]["file"] = "$Unknown$/trace.raw";
+  std::stringstream content;
+  content << root;
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(invalidSolution, content.str()));
+  StdStreamRedirect streamRedirect;
+  char* argv[5] = { nullptr, (char*)"convert", (char*)invalidSolution.c_str(),
+    (char*)"--active", (char*)"SingleCore" };
+  EXPECT_EQ(1, RunProjMgr(5, argv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("unknown access sequence: 'Unknown'"));
+  EXPECT_TRUE(RteFsUtils::RemoveFile(invalidSolution));
+}
+
+TEST_F(ProjMgrUnitTests, TestRunDebugStdioRttFiles) {
+  const string csolution = testinput_folder + "/TestRunDebug/stdio.csolution.yml";
+  for (const auto& output : { testinput_folder + "/TestRunDebug", testoutput_folder }) {
+    StdStreamRedirect streamRedirect;
+    char* argv[7] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+      (char*)"--active", (char*)"SingleCore", (char*)"--output", (char*)output.c_str() };
+    ASSERT_EQ(0, RunProjMgr(7, argv, m_envp)) << streamRedirect.GetErrorString();
+    const auto root = YAML::LoadFile(output + "/out/stdio+SingleCore.cbuild-run.yml");
+    const auto debugger = root["cbuild-run"]["debugger"];
+    EXPECT_FALSE(debugger["telnet"].IsDefined());
+    const auto stdio = debugger["stdio"][0];
+    EXPECT_EQ("file", stdio["mode"].as<string>());
+    EXPECT_EQ(4444, stdio["port"].as<unsigned>());
+    EXPECT_EQ("telnet/SingleCore/stdio.in", stdio["file-in"].as<string>());
+    EXPECT_EQ(RteFsUtils::RelativePath(testinput_folder + "/TestRunDebug/captures/stdio.out", output + "/out"),
+      stdio["file-out"].as<string>());
+    EXPECT_FALSE(stdio["file"].IsDefined());
+    const auto rtt = debugger["rtt"];
+    ASSERT_EQ(2, rtt.size());
+    EXPECT_EQ(0x20000000, rtt[0]["control-block"]["address"].as<unsigned>());
+    EXPECT_EQ(0x10000, rtt[0]["control-block"]["size"].as<unsigned>());
+    EXPECT_FALSE(rtt[0]["control-block"]["auto-detect"].as<bool>());
+    const auto channels = rtt[0]["channel"];
+    ASSERT_EQ(6, channels.size());
+    EXPECT_EQ("stdio", channels[0]["mode"].as<string>());
+    EXPECT_EQ(4453, channels[1]["port"].as<unsigned>());
+    EXPECT_EQ(2, channels[2]["number"].as<unsigned>());
+    EXPECT_EQ("file", channels[2]["mode"].as<string>());
+    EXPECT_EQ(RteFsUtils::RelativePath(testinput_folder + "/rtt2.in", output + "/out"),
+      channels[2]["file-in"].as<string>());
+    EXPECT_EQ("telnet/SingleCore/rtt2.out", channels[2]["file-out"].as<string>());
+    // Omitted RTT paths are defaulted by the debugger.
+    EXPECT_FALSE(channels[3]["file-in"].IsDefined());
+    EXPECT_FALSE(channels[3]["file-out"].IsDefined());
+    EXPECT_EQ("systemview", channels[4]["mode"].as<string>());
+    EXPECT_EQ("systemview-server", channels[5]["mode"].as<string>());
+    EXPECT_EQ(4454, channels[5]["port"].as<unsigned>());
+    EXPECT_EQ("Core1", rtt[1]["pname"].as<string>());
+    EXPECT_EQ(RteFsUtils::RelativePath(testinput_folder + "/TestRunDebug/captures/Core1.out", output + "/out"),
+      rtt[1]["channel"][0]["file-out"].as<string>());
+  }
+
+  // Invalid access sequences must fail for either service and direction.
+  for (const auto& service : { "stdio", "rtt" }) {
+    for (const auto& key : { "file-in", "file-out" }) {
+      auto root = YAML::LoadFile(csolution);
+      auto debugger = root["solution"]["target-types"][0]["target-set"][0]["debugger"];
+      if (string(service) == "stdio") {
+        debugger[service][0][key] = "$Unknown$/capture";
+      }
+      else {
+        debugger[service][0]["channel"][2][key] = "$Unknown$/capture";
+      }
+      const string invalidSolution = testinput_folder + "/TestRunDebug/stdio-invalid.csolution.yml";
+      stringstream content;
+      content << root;
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(invalidSolution, content.str()));
+      StdStreamRedirect streamRedirect;
+      char* argv[5] = { nullptr, (char*)"convert", (char*)invalidSolution.c_str(),
+        (char*)"--active", (char*)"SingleCore" };
+      EXPECT_EQ(1, RunProjMgr(5, argv, m_envp));
+      EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("unknown access sequence: 'Unknown'"));
+      EXPECT_TRUE(RteFsUtils::RemoveFile(invalidSolution));
+    }
+  }
+}
+
+TEST_F(ProjMgrUnitTests, TestRunDebugStdioDefaults) {
+  const string csolution = testinput_folder + "/TestRunDebug/stdio-defaults.csolution.yml";
+  auto root = YAML::LoadFile(testinput_folder + "/TestRunDebug/stdio.csolution.yml");
+  root["solution"]["target-types"][0]["target-set"][0]["debugger"].remove("stdio");
+  stringstream content;
+  content << root;
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(csolution, content.str()));
+  const string adapterPath = etc_folder + "/debug-adapters.yml";
+  auto adapters = YAML::LoadFile(adapterPath);
+  for (auto adapter : adapters["debug-adapters"]) {
+    if (adapter["name"].as<string>() == "CMSIS-DAP@pyOCD") {
+      adapter["defaults"].remove("telnet");
+      adapter["defaults"]["stdio"] = YAML::Load("{active: null, mode: file, port: 6000}");
+    }
+  }
+  const string backup = RteFsUtils::BackupFile(adapterPath);
+  ASSERT_FALSE(backup.empty());
+  stringstream adapterContent;
+  adapterContent << adapters;
+  const bool written = RteFsUtils::CreateTextFile(adapterPath, adapterContent.str());
+  StdStreamRedirect streamRedirect;
+  char* argv[5] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+    (char*)"--active", (char*)"SingleCore" };
+  const auto result = written ? RunProjMgr(5, argv, m_envp) : -1;
+  error_code ec;
+  fs::copy_file(backup, adapterPath, fs::copy_options::overwrite_existing, ec);
+  ASSERT_FALSE(ec) << ec.message();
+  EXPECT_TRUE(RteFsUtils::RemoveFile(backup));
+  EXPECT_TRUE(RteFsUtils::RemoveFile(csolution));
+  ASSERT_TRUE(written);
+  ASSERT_EQ(0, result) << streamRedirect.GetErrorString();
+  const auto cbuildrun = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/stdio-defaults+SingleCore.cbuild-run.yml");
+  const auto stdio = cbuildrun["cbuild-run"]["debugger"]["stdio"][0];
+  EXPECT_EQ("file", stdio["mode"].as<string>());
+  EXPECT_EQ(6000, stdio["port"].as<unsigned>());
+  EXPECT_EQ("stdio-defaults+SingleCore.in", stdio["file-in"].as<string>());
+  EXPECT_EQ("stdio-defaults+SingleCore.out", stdio["file-out"].as<string>());
+}
+
 TEST_F(ProjMgrUnitTests, TestRunDebugTelnet) {
   char* argv[5];
   const string& csolution = testinput_folder + "/TestRunDebug/telnet.csolution.yml";
@@ -7286,7 +7560,7 @@ TEST_F(ProjMgrUnitTests, TestRunDebugTelnet) {
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   stringstream sstream0, sstreamRTT, sstreamSystemView;
   const YAML::Node& cbuildrun0 = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/telnet+SingleCore.cbuild-run.yml");
-  sstream0 << cbuildrun0["cbuild-run"]["debugger"]["telnet"];
+  sstream0 << cbuildrun0["cbuild-run"]["debugger"]["stdio"];
   EXPECT_EQ(
 R"(- mode: file
   port: 4444
@@ -7315,7 +7589,7 @@ auto-stop: false)", sstreamSystemView.str());
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   const YAML::Node& cbuildrun1 = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/telnet+DualCore.cbuild-run.yml");
   stringstream sstream1;
-  sstream1 << cbuildrun1["cbuild-run"]["debugger"]["telnet"];
+  sstream1 << cbuildrun1["cbuild-run"]["debugger"]["stdio"];
   EXPECT_EQ(
 R"(- mode: server
   pname: cm0_core0
@@ -7329,7 +7603,7 @@ R"(- mode: server
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   const YAML::Node& cbuildrun2 = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/telnet+DualCore.cbuild-run.yml");
   stringstream sstream2;
-  sstream2 << cbuildrun2["cbuild-run"]["debugger"]["telnet"];
+  sstream2 << cbuildrun2["cbuild-run"]["debugger"]["stdio"];
   EXPECT_EQ(
 R"(- mode: monitor
   pname: cm0_core0
@@ -7337,14 +7611,15 @@ R"(- mode: monitor
 - mode: file
   pname: cm0_core1
   port: 5555
-  file: telnet+DualCore.cm0_core1)", sstream2.str());
+  file-in: telnet+DualCore.cm0_core1.in
+  file-out: telnet+DualCore.cm0_core1.out)", sstream2.str());
 
   // dual core with jlink and no telnet
   argv[4] = (char*)"DualCore@JLinkNoTelnet";
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   const YAML::Node& cbuildrun3 = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/telnet+DualCore.cbuild-run.yml");
   stringstream sstream3;
-  sstream3 << cbuildrun3["cbuild-run"]["debugger"]["telnet"];
+  sstream3 << cbuildrun3["cbuild-run"]["debugger"]["stdio"];
   EXPECT_EQ(
 R"(- mode: off
   pname: cm0_core0
@@ -7358,7 +7633,7 @@ R"(- mode: off
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   const YAML::Node& cbuildrun4 = YAML::LoadFile(testinput_folder + "/TestRunDebug/out/telnet+DualCore.cbuild-run.yml");
   stringstream sstream4;
-  sstream4 << cbuildrun4["cbuild-run"]["debugger"]["telnet"];
+  sstream4 << cbuildrun4["cbuild-run"]["debugger"]["stdio"];
   EXPECT_EQ(
     R"(- mode: monitor
   pname: cm0_core0
@@ -7372,7 +7647,7 @@ R"(- mode: off
   argv[4] = (char*)"DualCore@Warnings";
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
   string expected = "\
-warning csolution: \\'telnet:\\' pname is required \\(multicore device\\)\n\
+warning csolution: \\'stdio:\\' pname is required \\(multicore device\\)\n\
 warning csolution: pname \\'unknown\\' does not match any device pname\n\
 ";
   string errStr = streamRedirect.GetErrorString();
@@ -7391,7 +7666,6 @@ TEST_F(ProjMgrUnitTests, Test_Check_Define_Value) {
   // Test1: Check schema error
   string expected = "\
 .*test_invalid_defines.csolution.yml:33:7 - error csolution: schema check failed, verify syntax\n\
-.*test_invalid_defines.csolution.yml:34:7 - error csolution: schema check failed, verify syntax\n\
 .*test_invalid_defines.csolution.yml:85:7 - error csolution: schema check failed, verify syntax\n\
 .*test_invalid_defines.csolution.yml:86:7 - error csolution: schema check failed, verify syntax\n\
 .*test_invalid_defines.csolution.yml:87:7 - error csolution: schema check failed, verify syntax\n\
@@ -7422,6 +7696,26 @@ error csolution: invalid define: \\\"Mixed_quotes\", improper quotes
   EXPECT_EQ(1, RunProjMgr(6, argv, m_envp));
   errStr = streamRedirect.GetErrorString();
   EXPECT_TRUE(regex_search(errStr, regex(expected)));
+}
+
+TEST_F(ProjMgrUnitTests, ColonDefineValue) {
+  char* argv[5];
+  const string& csolution = testinput_folder + "/TestSolution/colon_defines.csolution.yml";
+  argv[1] = (char*)"convert";
+  argv[2] = (char*)csolution.c_str();
+  argv[3] = (char*)"-o";
+  argv[4] = (char*)testoutput_folder.c_str();
+  ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+
+  const auto cbuild = YAML::LoadFile(testoutput_folder + "/out/test1/CM0/Debug/test1.Debug+CM0.cbuild.yml");
+  bool found = false;
+  for (const auto& define : cbuild["build"]["define"]) {
+    if (define.IsMap() && define["DEF_SOLUTION_STRING_VALUE"].IsDefined()) {
+      EXPECT_EQ("std::value", define["DEF_SOLUTION_STRING_VALUE"].as<string>());
+      found = true;
+    }
+  }
+  EXPECT_TRUE(found);
 }
 
 TEST_F(ProjMgrUnitTests, ComponentVersions) {
@@ -7676,7 +7970,8 @@ TEST_F(ProjMgrUnitTests, ConvertActiveTargetSet) {
   argv[5] = (char*)"--context-set";
   EXPECT_EQ(1, RunProjMgr(6, argv, 0));
   errStr = streamRedirect.GetErrorString();
-  EXPECT_STREQ(errStr.c_str(), "error csolution: invalid arguments: '-a' option cannot be used in combination with '-S'\n");
+  EXPECT_STREQ(errStr.c_str(), "warning csolution: '--context-set' is deprecated, use 'target-set' instead\n"
+    "error csolution: invalid arguments: '-a' option cannot be used in combination with '-S'\n");
 
   streamRedirect.ClearStringStreams();
   argv[4] = (char*)"Type1@Custom3";
@@ -7690,11 +7985,14 @@ TEST_F(ProjMgrUnitTests, LinkTimeOptimize) {
   const string& csolution = testinput_folder + "/TestLTO/solution.csolution.yml";
   argv[1] = (char*)"convert";
   argv[2] = (char*)csolution.c_str();
-  EXPECT_EQ(0, RunProjMgr(3, argv, m_envp));
-  const YAML::Node& cbuild = YAML::LoadFile(testinput_folder + "/TestLTO/out/project/CM0/project+CM0.cbuild.yml");
-  EXPECT_TRUE(cbuild["build"]["link-time-optimize"].IsDefined());
-  EXPECT_TRUE(cbuild["build"]["components"][0]["link-time-optimize"].IsDefined());
-  EXPECT_TRUE(cbuild["build"]["groups"][0]["files"][0]["link-time-optimize"].IsDefined());
+  ASSERT_EQ(0, RunProjMgr(3, argv, m_envp));
+  const string cbuildFile = testinput_folder + "/TestLTO/out/project/CM0/project+CM0.cbuild.yml";
+  EXPECT_TRUE(ProjMgrYamlSchemaChecker().Validate(cbuildFile));
+  const YAML::Node build = YAML::LoadFile(cbuildFile)["build"];
+  EXPECT_TRUE(build["link-time-optimize"].as<bool>());
+  EXPECT_TRUE(build["components"][0]["link-time-optimize"].as<bool>());
+  EXPECT_FALSE(build["groups"][0]["link-time-optimize"].IsDefined());
+  EXPECT_TRUE(build["groups"][0]["files"][0]["link-time-optimize"].as<bool>());
 }
 
 TEST_F(ProjMgrUnitTests, LinkWholeArchive) {
@@ -7779,20 +8077,65 @@ CMSIS-DAP@Arm-Debugger\n\
 TEST_F(ProjMgrUnitTests, WestSupport) {
   char* argv[5];
   const string& csolution = testinput_folder + "/WestSupport/solution.csolution.yml";
+  const string clangConfig = testcmsiscompiler_folder + "/CLANG.18.0.0.cmake";
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(clangConfig, ""));
+  RteFsUtils::RemoveFile(testinput_folder + "/WestSupport/solution.cbuild-pack.yml");
   argv[1] = (char*)"convert";
   argv[2] = (char*)csolution.c_str();
   argv[3] = (char*)"--active";
   argv[4] = (char*)"CM0";
   EXPECT_EQ(0, RunProjMgr(5, argv, m_envp));
+  RteFsUtils::RemoveFile(clangConfig);
 
   ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/solution.cbuild-idx.yml",
     testinput_folder + "/WestSupport/ref/solution.cbuild-idx.yml");
   ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/out/solution+CM0.cbuild-run.yml",
     testinput_folder + "/WestSupport/ref/solution+CM0.cbuild-run.yml");
-  ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/out/core0/CM0/Debug/core0.Debug+CM0.cbuild.yml",
-    testinput_folder + "/WestSupport/ref/core0.Debug+CM0.cbuild.yml");
-  ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/out/core1/CM0/Debug/core1.Debug+CM0.cbuild.yml",
-    testinput_folder + "/WestSupport/ref/core1.Debug+CM0.cbuild.yml");
+  ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/ref/core0.Debug+CM0.cbuild.yml",
+    testinput_folder + "/WestSupport/out/core0/CM0/Debug/core0.Debug+CM0.cbuild.yml", ProjMgrTestEnv::StripAbsoluteFunc);
+  ProjMgrTestEnv::CompareFile(testinput_folder + "/WestSupport/ref/core1.Debug+CM0.cbuild.yml",
+    testinput_folder + "/WestSupport/out/core1/CM0/Debug/core1.Debug+CM0.cbuild.yml", ProjMgrTestEnv::StripAbsoluteFunc);
+}
+
+TEST_F(ProjMgrUnitTests, WestSupportCompilerFilters) {
+  const string csolution = testinput_folder + "/WestSupport/solution.csolution.yml";
+  const string clangConfig = testcmsiscompiler_folder + "/CLANG.18.0.0.cmake";
+  string clang = "CLANG_TOOLCHAIN_18_0_0=" + testinput_folder;
+  char* envp[] = { m_envp[0], m_envp[1], m_envp[2], (char*)clang.c_str(), nullptr };
+  for (const string compiler : { "CLANG", "GCC" }) {
+    SCOPED_TRACE(compiler);
+    ASSERT_TRUE(RteFsUtils::CreateTextFile(clangConfig, ""));
+    char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+      (char*)"--active", (char*)"CM0", (char*)"--toolchain", (char*)compiler.c_str() };
+    const auto result = RunProjMgr(7, argv, envp);
+    RteFsUtils::RemoveFile(clangConfig);
+    ASSERT_EQ(0, result);
+    for (const string project : { "core0", "core1" }) {
+      SCOPED_TRACE(project);
+      const auto cbuild = YAML::LoadFile(testinput_folder + "/WestSupport/out/" + project +
+        "/CM0/Debug/" + project + ".Debug+CM0.cbuild.yml");
+      map<string, string> definitions;
+      for (const auto& entry : cbuild["build"]["west"]["west-defs"]) {
+        for (const auto& definition : entry) {
+          EXPECT_TRUE(definitions.emplace(definition.first.as<string>(), definition.second.as<string>()).second);
+        }
+      }
+      const string expected = compiler == "CLANG" ? "clang" : "gcc";
+      EXPECT_EQ(expected, definitions.at("TARGET-COMPILER"));
+      EXPECT_EQ(expected, definitions.at("BUILD-COMPILER"));
+      EXPECT_EQ("true", definitions.at("SHARED-COMPILERS"));
+      EXPECT_EQ("on", definitions.at("TARGET-DEF"));
+      EXPECT_EQ("y", definitions.at("CONFIG-DEBUG"));
+      EXPECT_EQ("y", definitions.at("CONFIG_BUILD_OUTPUT_HEX"));
+      EXPECT_EQ(project == "core0" ? "0" : "1", definitions.at("CORE"));
+      EXPECT_EQ(0, definitions.count("for-compiler"));
+      if (project == "core0") {
+        EXPECT_EQ(expected, definitions.at("PROJECT-COMPILER"));
+      } else {
+        EXPECT_EQ(0, definitions.count("PROJECT-COMPILER"));
+      }
+    }
+  }
 }
 
 TEST_F(ProjMgrUnitTests, CmakeSupport) {
@@ -7811,8 +8154,9 @@ TEST_F(ProjMgrUnitTests, CmakeSupport) {
   EXPECT_EQ("../../../../cmake/core0", cbuild0["build"]["cmake"]["source"].as<string>());
   EXPECT_EQ("Ninja", cbuild0["build"]["cmake"]["generator"].as<string>());
   EXPECT_EQ("-DCMAKE_BUILD_TYPE=Debug", cbuild0["build"]["cmake"]["configure"][0].as<string>());
+  EXPECT_EQ("-DTARGET_TYPE=CM0", cbuild0["build"]["cmake"]["configure"][1].as<string>());
   EXPECT_EQ("core0-target", cbuild0["build"]["cmake"]["target"].as<string>());
-  EXPECT_EQ("build/core0.elf", cbuild0["build"]["cmake"]["images"][0]["image"].as<string>());
+  EXPECT_EQ("build/Debug/core0.elf", cbuild0["build"]["cmake"]["images"][0]["image"].as<string>());
   EXPECT_EQ("elf", cbuild0["build"]["cmake"]["images"][0]["type"].as<string>());
   EXPECT_EQ("build/core0.hex", cbuild0["build"]["cmake"]["images"][1]["image"].as<string>());
   EXPECT_EQ("hex", cbuild0["build"]["cmake"]["images"][1]["type"].as<string>());
@@ -7821,7 +8165,7 @@ TEST_F(ProjMgrUnitTests, CmakeSupport) {
   EXPECT_EQ("bin", cbuild0["build"]["output"][0]["type"].as<string>());
   EXPECT_EQ("build/core0.bin", cbuild0["build"]["output"][0]["file"].as<string>());
   EXPECT_EQ("elf", cbuild0["build"]["output"][1]["type"].as<string>());
-  EXPECT_EQ("build/core0.elf", cbuild0["build"]["output"][1]["file"].as<string>());
+  EXPECT_EQ("build/Debug/core0.elf", cbuild0["build"]["output"][1]["file"].as<string>());
   EXPECT_EQ("hex", cbuild0["build"]["output"][2]["type"].as<string>());
   EXPECT_EQ("build/core0.hex", cbuild0["build"]["output"][2]["file"].as<string>());
   EXPECT_EQ("ARM::RteTest_ARMCM0_Dual:cm0_core0", cbuild0["build"]["device"].as<string>());
@@ -7837,7 +8181,7 @@ TEST_F(ProjMgrUnitTests, CmakeSupport) {
 
   const YAML::Node& cbuildRun = YAML::LoadFile(base + "solution+CM0.cbuild-run.yml");
   EXPECT_EQ("elf", cbuildRun["cbuild-run"]["output"][0]["type"].as<string>());
-  EXPECT_EQ("core0/CM0/Debug/build/core0.elf", cbuildRun["cbuild-run"]["output"][0]["file"].as<string>());
+  EXPECT_EQ("core0/CM0/Debug/build/Debug/core0.elf", cbuildRun["cbuild-run"]["output"][0]["file"].as<string>());
   EXPECT_EQ("hex", cbuildRun["cbuild-run"]["output"][1]["type"].as<string>());
   EXPECT_EQ("core0/CM0/Debug/build/core0.hex", cbuildRun["cbuild-run"]["output"][1]["file"].as<string>());
   EXPECT_EQ("bin", cbuildRun["cbuild-run"]["output"][2]["type"].as<string>());
@@ -7848,6 +8192,126 @@ TEST_F(ProjMgrUnitTests, CmakeSupport) {
   const YAML::Node& cbuildIdx = YAML::LoadFile(testinput_folder + "/CmakeSupport/solution.cbuild-idx.yml");
   EXPECT_TRUE(cbuildIdx["build-idx"]["cbuilds"][0]["cmake"].as<bool>());
   EXPECT_TRUE(cbuildIdx["build-idx"]["cbuilds"][1]["cmake"].as<bool>());
+}
+
+TEST_F(ProjMgrUnitTests, CmakeSupportBuildTypes) {
+  char* argv[5];
+  const string csolution = testinput_folder + "/CmakeSupport/solution.csolution.yml";
+  argv[1] = (char*)"convert";
+  argv[2] = (char*)csolution.c_str();
+  argv[3] = (char*)"--context";
+  argv[4] = (char*)"core0.*+CM0";
+  ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+
+  for (const string buildType : { "Debug", "Release" }) {
+    const string path = testinput_folder + "/CmakeSupport/out/core0/CM0/" + buildType +
+      "/core0." + buildType + "+CM0.cbuild.yml";
+    const YAML::Node cbuild = YAML::LoadFile(path);
+    EXPECT_EQ("-DCMAKE_BUILD_TYPE=" + buildType, cbuild["build"]["cmake"]["configure"][0].as<string>());
+    EXPECT_EQ("-DTARGET_TYPE=CM0", cbuild["build"]["cmake"]["configure"][1].as<string>());
+    EXPECT_EQ("build/" + buildType + "/core0.elf", cbuild["build"]["cmake"]["images"][0]["image"].as<string>());
+    EXPECT_EQ("build/" + buildType + "/core0.elf", cbuild["build"]["output"][1]["file"].as<string>());
+  }
+}
+
+TEST_F(ProjMgrUnitTests, CmakeSupportPresets) {
+  const string folder = testinput_folder + "/CmakeSupport";
+  const string csolution = folder + "/presets.csolution.yml";
+  char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(), (char*)"--active", (char*)"CM0" };
+  ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+
+  const auto inferred = YAML::LoadFile(folder + "/out/inferred/CM0/inferred+CM0.cbuild.yml")["build"];
+  const auto explicitDir = YAML::LoadFile(folder + "/out/explicit/CM0/explicit+CM0.cbuild.yml")["build"];
+  EXPECT_EQ("configure-firmware", inferred["cmake"]["preset"]["configure"].as<string>());
+  EXPECT_EQ("build-firmware", inferred["cmake"]["preset"]["build"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/native-build", inferred["cmake"]["preset"]["binary-dir"].as<string>());
+  EXPECT_EQ("inferred.elf", inferred["cmake"]["images"][0]["image"].as<string>());
+  EXPECT_EQ("elf", inferred["cmake"]["images"][0]["type"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/native-build/inferred.elf", inferred["output"][0]["file"].as<string>());
+
+  EXPECT_EQ("configure-in-source", explicitDir["cmake"]["preset"]["configure"].as<string>());
+  EXPECT_EQ("build-in-source", explicitDir["cmake"]["preset"]["build"].as<string>());
+  EXPECT_EQ("../../../cmake/presets", explicitDir["cmake"]["preset"]["binary-dir"].as<string>());
+  EXPECT_EQ("Ninja", explicitDir["cmake"]["generator"].as<string>());
+  EXPECT_EQ("-DOPTION=value with spaces", explicitDir["cmake"]["configure"][0].as<string>());
+  EXPECT_EQ("firmware", explicitDir["cmake"]["target"].as<string>());
+  EXPECT_EQ("../../../cmake/presets/Debug/explicit.elf", explicitDir["output"][0]["file"].as<string>());
+
+  const auto run = YAML::LoadFile(folder + "/out/presets+CM0.cbuild-run.yml")["cbuild-run"]["output"];
+  ASSERT_EQ(2, run.size());
+  EXPECT_EQ("../cmake/presets/native-build/inferred.elf", run[0]["file"].as<string>());
+  EXPECT_EQ("../cmake/presets/Debug/explicit.elf", run[1]["file"].as<string>());
+}
+
+TEST_F(ProjMgrUnitTests, CmakeSupportMultiConfigPresetsRequireImages) {
+  const string folder = testinput_folder + "/CmakeSupport";
+  const string csolution = folder + "/multi-config.csolution.yml";
+  auto root = YAML::LoadFile(folder + "/presets.csolution.yml");
+  auto configure = root["solution"]["projects"][0]["cmake"]["configure"];
+  configure.push_back("-G=Ninja Multi-Config");
+  ASSERT_TRUE(RteFsUtils::CreateTextFile(csolution, YAML::Dump(root)));
+
+  StdStreamRedirect streamRedirect;
+  char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(), (char*)"--active", (char*)"CM0" };
+  EXPECT_NE(0, RunProjMgr(5, argv, m_envp));
+  const auto errors = streamRedirect.GetErrorString();
+  EXPECT_NE(string::npos, errors.find("multi-config CMake presets require explicit 'cmake.images'"));
+  EXPECT_EQ(string::npos, errors.find("required property"));
+}
+
+TEST_F(ProjMgrUnitTests, RunDebugOutputWithoutImages) {
+  RunDebugType run;
+  run.solution = testinput_folder + "/CmakeSupport/presets.csolution.yml";
+  run.solutionName = "presets";
+  run.targetType = "CM0";
+  run.cbuildRun = testoutput_folder + "/empty-output.cbuild-run.yml";
+  run.debugger.name = "CMSIS-DAP";
+  ASSERT_TRUE(GetEmitter().GenerateCbuildRun(run));
+  const auto output = YAML::LoadFile(run.cbuildRun)["cbuild-run"]["output"];
+  ASSERT_TRUE(output.IsSequence());
+  EXPECT_EQ(0, output.size());
+  EXPECT_TRUE(ProjMgrYamlSchemaChecker().Validate(run.cbuildRun));
+}
+
+TEST_F(ProjMgrUnitTests, CmakeSupportInvalidAccessSequences) {
+  StdStreamRedirect streamRedirect;
+  const string csolution = testinput_folder + "/CmakeSupport/invalid-access-sequences.csolution.yml";
+  struct FailureCase {
+    bool configure;
+    string value;
+    string expectedError;
+  };
+  const vector<FailureCase> failureCases = {
+    { true, "-DVALUE=$SolutionDir()$", "unknown access sequence: 'SolutionDir()'" },
+    { true, "-DVALUE=$Unknown$", "unknown access sequence: 'Unknown'" },
+    { true, "-DVALUE=$BuildType", "malformed access sequence: '-DVALUE=$BuildType" },
+    { false, "build/$Unknown$.elf", "unknown access sequence: 'Unknown'" },
+    { false, "$SolutionDir()$/core0.elf", "unknown access sequence: 'SolutionDir()'" },
+    { false, "build/$BuildType", "malformed access sequence: 'build/$BuildType" },
+  };
+  for (const auto& [configure, value, expectedError] : failureCases) {
+    SCOPED_TRACE(value);
+    YAML::Node root = YAML::LoadFile(testinput_folder + "/CmakeSupport/solution.csolution.yml");
+    if (configure) {
+      root["solution"]["projects"][0]["cmake"]["configure"].push_back(value);
+    } else {
+      root["solution"]["projects"][0]["cmake"]["images"][0]["image"] = value;
+    }
+    std::ofstream output(csolution);
+    output << root;
+    output.close();
+    ASSERT_TRUE(output.good());
+
+    char* argv[5];
+    argv[1] = (char*)"convert";
+    argv[2] = (char*)csolution.c_str();
+    argv[3] = (char*)"--context";
+    argv[4] = (char*)"core0.Debug+CM0";
+    streamRedirect.ClearStringStreams();
+    EXPECT_EQ(1, RunProjMgr(5, argv, m_envp));
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(expectedError));
+  }
+  RteFsUtils::RemoveFile(csolution);
 }
 
 TEST_F(ProjMgrUnitTests, TargetSetDependencies) {
@@ -7863,7 +8327,7 @@ TEST_F(ProjMgrUnitTests, TargetSetDependencies) {
   EXPECT_EQ("project/CM4/project.bin", cbuildRun["cbuild-run"]["output"][2]["file"].as<string>());
   EXPECT_EQ("project2/CM4/project2.bin", cbuildRun["cbuild-run"]["output"][3]["file"].as<string>());
   EXPECT_EQ("../RteTest_ARMCM4_NOFP.dbgconf", cbuildRun["cbuild-run"]["debugger"]["dbgconf"].as<string>());
-  EXPECT_EQ("project2/CM4/telnet.log", cbuildRun["cbuild-run"]["debugger"]["telnet"][0]["file"].as<string>());
+  EXPECT_EQ("project2/CM4/telnet.log", cbuildRun["cbuild-run"]["debugger"]["stdio"][0]["file"].as<string>());
 
   // ensure dependencies are not set
   const YAML::Node& cbuildIdx = YAML::LoadFile(testinput_folder + "/TestTargetSet/cross-dependency.cbuild-idx.yml");
@@ -8012,6 +8476,87 @@ TEST_F(ProjMgrUnitTests, GenerateMLOps) {
   EXPECT_EQ("failure.cbuild-mlops.yml - file cannot be written",
     cbuildIdx["build-idx"]["cbuilds"][0]["messages"]["errors"][0].as<string>());
   RteFsUtils::RemoveDir(mlopsOutput);
+}
+
+TEST_F(ProjMgrUnitTests, GenerateMLOps_PackContexts) {
+  StdStreamRedirect streamRedirect;
+  const string csolution = testinput_folder + "/MLOps/pack_contexts.csolution.yml";
+  YAML::Node root = YAML::LoadFile(csolution);
+  YAML::Node solution = root["solution"];
+
+  char* convertArgv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+    (char*)"--active", (char*)"Hardware" };
+  EXPECT_EQ(1, RunProjMgr(5, convertArgv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("Missing::Simulator"));
+  EXPECT_EQ(string::npos, streamRedirect.GetErrorString().find("Missing::Inactive"));
+
+  const YAML::Node missingIndex = YAML::LoadFile(testinput_folder + "/MLOps/pack_contexts.cbuild-idx.yml");
+  ASSERT_EQ(2, missingIndex["build-idx"]["cbuilds"].size());
+  for (const auto& build : missingIndex["build-idx"]["cbuilds"]) {
+    EXPECT_EQ("+Hardware", build["configuration"].as<string>());
+    ASSERT_EQ(1, build["packs-missing"].size());
+    EXPECT_EQ("Missing::Simulator", build["packs-missing"][0]["pack"].as<string>());
+    EXPECT_NE(string::npos, YAML::Dump(build["messages"]["errors"]).find("Missing::Simulator"));
+    EXPECT_EQ(string::npos, YAML::Dump(build).find("Missing::Inactive"));
+  }
+
+  streamRedirect.ClearStringStreams();
+  char* packsArgv[] = { nullptr, (char*)"list", (char*)"packs", (char*)csolution.c_str(),
+    (char*)"--active", (char*)"Hardware", (char*)"--missing" };
+  EXPECT_EQ(0, RunProjMgr(7, packsArgv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetOutString().find("Missing::Simulator"));
+  EXPECT_EQ(string::npos, streamRedirect.GetOutString().find("Missing::Inactive"));
+
+  convertArgv[3] = (char*)"--context";
+  convertArgv[4] = (char*)"core0+Hardware";
+  streamRedirect.ClearStringStreams();
+  EXPECT_EQ(1, RunProjMgr(5, convertArgv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetErrorString().find("Missing::Simulator"));
+  convertArgv[3] = (char*)"--active";
+  convertArgv[4] = (char*)"Hardware";
+
+  solution["packs"][1]["pack"] = "ARM::RteTest";
+  {
+    ofstream stream(csolution);
+    stream << root;
+  }
+  streamRedirect.ClearStringStreams();
+  char* frozenArgv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(),
+    (char*)"--active", (char*)"Hardware", (char*)"--frozen-packs" };
+  EXPECT_EQ(1, RunProjMgr(6, frozenArgv, m_envp));
+  streamRedirect.ClearStringStreams();
+  EXPECT_EQ(0, RunProjMgr(5, convertArgv, m_envp));
+  EXPECT_EQ(string::npos, streamRedirect.GetErrorString().find("Missing::Inactive"));
+  EXPECT_EQ(0, RunProjMgr(7, packsArgv, m_envp));
+  EXPECT_EQ(string::npos, streamRedirect.GetOutString().find("Missing::"));
+  const YAML::Node index = YAML::LoadFile(testinput_folder + "/MLOps/pack_contexts.cbuild-idx.yml");
+  EXPECT_EQ(2, index["build-idx"]["cbuilds"].size());
+  for (const auto& build : index["build-idx"]["cbuilds"]) {
+    EXPECT_FALSE(build["packs-missing"].IsDefined());
+  }
+  const YAML::Node packLock = YAML::LoadFile(testinput_folder + "/MLOps/pack_contexts.cbuild-pack.yml");
+  bool simulatorPackLocked = false;
+  for (const auto& pack : packLock["cbuild-pack"]["resolved-packs"]) {
+    if (pack["resolved-pack"].as<string>().find("ARM::RteTest@") == 0) {
+      simulatorPackLocked = true;
+    }
+  }
+  EXPECT_TRUE(simulatorPackLocked);
+  EXPECT_EQ(0, RunProjMgr(6, frozenArgv, m_envp));
+  streamRedirect.ClearStringStreams();
+  EXPECT_EQ(0, RunProjMgr(6, packsArgv, m_envp));
+  EXPECT_NE(string::npos, streamRedirect.GetOutString().find("ARM::RteTest@"));
+
+  solution.remove("mlops");
+  solution["packs"][1]["pack"] = "Missing::Simulator";
+  {
+    ofstream stream(csolution);
+    stream << root;
+  }
+  streamRedirect.ClearStringStreams();
+  EXPECT_EQ(0, RunProjMgr(5, convertArgv, m_envp));
+  EXPECT_EQ(0, RunProjMgr(7, packsArgv, m_envp));
+  EXPECT_EQ(string::npos, streamRedirect.GetOutString().find("Missing::"));
 }
 
 TEST_F(ProjMgrUnitTests, GenerateMLOps_ImageOnly) {

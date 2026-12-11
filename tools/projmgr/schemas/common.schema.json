@@ -1,9 +1,9 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "$id": "https://raw.githubusercontent.com/Open-CMSIS-Pack/devtools/schemas/projmgr/2.15.0/tools/projmgr/schemas/common.schema.json",
+  "$id": "https://raw.githubusercontent.com/Open-CMSIS-Pack/devtools/schemas/projmgr/2.16.0/tools/projmgr/schemas/common.schema.json",
   "title": "CMSIS common",
   "description": "Common and reusable properties for other schemas.",
-  "version": "2.15.0",
+  "version": "2.16.0",
   "definitions": {
     "ArrayOfStrings": {
       "type": "array",
@@ -281,6 +281,11 @@
       "description": "Generic optimization levels for code generation (size, speed, balanced, none, debug)."
     },
     "LinkTimeOptimizeType": {
+      "title": "link-time-optimize:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#link-time-optimize",
+      "type": "null",
+      "description": "Leave the value empty to enable Link Time Optimization (LTO)."
+    },
+    "BuildLinkTimeOptimizeType": {
       "title": "link-time-optimize:",
       "type": ["null", "boolean"],
       "description": "Enable Link Time Optimization (LTO)"
@@ -426,33 +431,45 @@
             "type": "object",
             "patternProperties": {
               "^.*$": {
-                "oneOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^([^=:]+)$",
-                    "minLength": 1
-                  },
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "boolean"
-                  }
-                ]
+                "$ref": "#/definitions/DefineValueType"
               }
             }
           },
-          {
-            "type": "string",
-            "pattern": "^([^=:]+)$"
-          }
+          { "$ref": "#/definitions/DefineSymbolType" }
         ]
       }
+    },
+    "DefineSymbolType": {
+      "type": "string",
+      "pattern": "^([^=:]+)$"
+    },
+    "DefineValueType": {
+      "oneOf": [
+        { "type": "string", "pattern": "^([^=]+)$", "minLength": 1 },
+        { "type": "number" },
+        { "type": "boolean" }
+      ]
     },
     "WestDefinesType": {
       "title": "west-defs:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#west-defs",
       "description": "Defines forwarded to CMake via west build system.",
-      "$ref": "#/definitions/DefinesType"
+      "type": "array",
+      "uniqueItems": true,
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/definitions/DefineSymbolType" },
+          {
+            "type": "object",
+            "properties": {
+              "for-compiler": { "$ref": "#/definitions/CompilersType" }
+            },
+            "additionalProperties": {
+              "$ref": "#/definitions/DefineValueType"
+            }
+          }
+        ]
+      }
     },
     "DefinesType": {
       "title": "define:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#define",
@@ -466,26 +483,11 @@
             "type": "object",
             "patternProperties": {
               "^.*$": {
-                "oneOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^([^=:]+)$",
-                    "minLength": 1
-                  },
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "boolean"
-                  }
-                ]
+                "$ref": "#/definitions/DefineValueType"
               }
             }
           },
-          {
-            "type": "string",
-            "pattern": "^([^=:]+)$"
-          }
+          { "$ref": "#/definitions/DefineSymbolType" }
         ]
       }
     },
@@ -501,26 +503,11 @@
             "type": "object",
             "patternProperties": {
               "^.*$": {
-                "oneOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^([^=:]+)$",
-                    "minLength": 1
-                  },
-                  {
-                    "type": "number"
-                  },
-                  {
-                    "type": "boolean"
-                  }
-                ]
+                "$ref": "#/definitions/DefineValueType"
               }
             }
           },
-          {
-            "type": "string",
-            "pattern": "^([^=:]+)$"
-          }
+          { "$ref": "#/definitions/DefineSymbolType" }
         ]
       }
     },
@@ -740,10 +727,15 @@
           "title": "project:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#projects",
           "type": "string",
           "pattern": "^.*[/]([^.+]*\\.cproject\\.(yml|yaml))$|^([^.+]+)\\.cproject\\.(yml|yaml)$",
-          "description": "Path to the valid project file."
+          "description": "Path to the valid project file (*.cproject.yml)."
         },
         "west": { "$ref": "#/definitions/WestProjectType" },
-        "cmake": { "$ref": "#/definitions/CmakeProjectType" },
+        "cmake": {
+          "allOf": [
+            { "$ref": "#/definitions/CmakeProjectType" },
+            { "properties": { "preset": { "not": { "required": ["binary-dir"] } } } }
+          ]
+        },
         "for-context":     { "$ref": "#/definitions/ForContext" },
         "not-for-context": { "$ref": "#/definitions/NotForContext" }
       },
@@ -842,7 +834,7 @@
         "define": { "$ref": "#/definitions/DefinesType" },
         "define-asm": { "$ref": "#/definitions/DefinesAsmType" },
         "del-path": { "$ref": "#/definitions/DelpathsType" },
-        "files": { "$ref": "#/definitions/FilesType" },
+        "files": { "$ref": "#/definitions/ProjectFilesType" },
         "for-context": { "$ref": "#/definitions/ForContext" },
         "for-compiler": {
           "title": "for-compiler:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#for-compiler",
@@ -888,7 +880,7 @@
         "warnings":        { "$ref": "#/definitions/WarningsType" },
         "language-C":      { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":    { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "define":          { "$ref": "#/definitions/DefinesType" },
         "define-asm":      { "$ref": "#/definitions/DefinesAsmType" },
         "undefine":        { "$ref": "#/definitions/UndefinesType" },
@@ -907,6 +899,18 @@
       "description": "List of source files to be added to a project or layer.",
       "uniqueItems": true,
       "items": { "$ref": "#/definitions/FileType" }
+    },
+    "ProjectFilesType": {
+      "allOf": [
+        { "$ref": "#/definitions/FilesType" },
+        {
+          "items": {
+            "properties": {
+              "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" }
+            }
+          }
+        }
+      ]
     },
     "FileCategoryType": {
       "enum": [ "api", "doc", "header", "headerAsm", "headerC", "headerCpp", "headerLd", "include", "includeAsm", "includeC", "includeCpp", "includeLd", "library", "object", "source", "sourceC", "sourceCpp", "sourceAsm", "linkerScript", "utility", "image", "preIncludeGlobal", "preIncludeLocal","genSource", "genHeader", "genParams", "genAsset", "other" ],
@@ -957,7 +961,7 @@
         "language-C":      { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":    { "$ref": "#/definitions/LanguageCppType" },
         "link":            { "$ref": "#/definitions/LinkDirectiveType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "misc":            { "$ref": "#/definitions/MiscTypes" },
         "not-for-context": { "$ref": "#/definitions/NotForContext" },
         "optimize":        { "$ref": "#/definitions/OptimizeType" },
@@ -1165,7 +1169,8 @@
         "layer": {
           "title": "layer:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#layers",
           "type": "string",
-          "description": "Path to the '*.clayer.yml' file that defines the layer."
+          "pattern": "^.*[/]([^.+]*\\.clayer\\.(yml|yaml))$|^([^.+]+)\\.clayer\\.(yml|yaml)$|^\\$[^$]+\\$$|^$",
+          "description": "Path to the valid layer file or layer variable (*.clayer.yml). May be empty to leave the layer unspecified."
         },
         "type": {
           "title": "type:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#layer-type",
@@ -1492,7 +1497,7 @@
         "warnings":          { "$ref": "#/definitions/WarningsType" },
         "language-C":        { "$ref": "#/definitions/LanguageCType" },
         "language-CPP":      { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "misc":              { "$ref": "#/definitions/MiscType" },
         "define":            { "$ref": "#/definitions/BuildDefinesType" },
         "define-asm":        { "$ref": "#/definitions/BuildDefinesType" },
@@ -1754,7 +1759,7 @@
         "warnings":     { "$ref": "#/definitions/WarningsType" },
         "language-C":   { "$ref": "#/definitions/LanguageCType" },
         "language-CPP": { "$ref": "#/definitions/LanguageCppType" },
-        "link-time-optimize": { "$ref": "#/definitions/LinkTimeOptimizeType" },
+        "link-time-optimize": { "$ref": "#/definitions/BuildLinkTimeOptimizeType" },
         "define":       { "$ref": "#/definitions/DefinesType" },
         "define-asm":   { "$ref": "#/definitions/DefinesType" },
         "undefine":     { "$ref": "#/definitions/UndefinesType" },
@@ -2333,13 +2338,34 @@
         "dbgconf":         { "type": "string", "description": "Debugger configuration file (pinout, trace)." },
         "start-pname":     { "type": "string", "description": "Debugger connects at start to this processor." },
         "gdbserver":       { "$ref": "#/definitions/GdbServersType" },
-        "telnet":          { "$ref": "#/definitions/TelnetOptionsType" },
+        "stdio":           { "$ref": "#/definitions/StdioOptionsType" },
+        "telnet":          { "$ref": "#/definitions/StdioOptionsType", "description": "Legacy alias for stdio." },
         "rtt":             { "$ref": "#/definitions/RttOptionsType" },
+        "trace":           { "$ref": "#/definitions/TraceOptionsType" },
         "systemview":      { "$ref": "#/definitions/SystemViewOptionType" },
         "device-settings": { "$ref": "#/definitions/DeviceSettingsType" }
       },
       "additionalProperties": true,
       "required": ["name"]
+    },
+    "TraceOptionsType": {
+      "title": "trace:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/pyOCD-Debugger/#trace",
+      "description": "Configuration for trace transports.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/TraceOptionType" }
+    },
+    "TraceOptionType": {
+      "type": "object",
+      "properties": {
+        "swo-uart":     { "type": "null", "description": "Selects SWO trace output in UART mode." },
+        "trace-buffer": { "type": ["string", "null"], "description": "Selects an on-device trace buffer by name. The name may be omitted for a single unnamed trace buffer." },
+        "mode":         { "anyOf": [{ "enum": [ "off", "server", "file" ] }, { "type": "string" }], "description": "Trace output mode. Default: off." },
+        "server-port":  { "type": "integer", "minimum": 1, "maximum": 65535, "description": "TCP port for trace output in server mode. Default: 5555." },
+        "file":         { "type": "string", "description": "Path to the raw trace output file in file mode." },
+        "input-clock":  { "type": "number", "exclusiveMinimum": 0, "description": "Trace input clock frequency in Hz." },
+        "output-clock": { "type": "number", "minimum": 0, "description": "SWO output clock frequency in Hz. Omitted or zero selects an automatically calculated frequency." }
+      },
+      "additionalProperties": true
     },
     "DeviceSettingsType": {
       "title": "device-settings:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/pyOCD-Debugger/#device-settings",
@@ -2397,26 +2423,32 @@
       "type": "object",
       "properties": {
         "number":   { "type": "number", "description": "RTT channel number." },
-        "mode":     { "enum": [ "stdio", "server", "systemview", "systemview-server" ], "description": "RTT channel mode." },
-        "port":     { "type": "number", "description": "TCP port number (required for server and systemview-server)." }
+        "mode":     { "enum": [ "stdio", "server", "file", "systemview", "systemview-server" ], "description": "RTT channel mode." },
+        "port":     { "type": "number", "description": "TCP port number (required for server and systemview-server)." },
+        "file-in":  { "type": "string", "description": "Path to the RTT channel input file in file mode." },
+        "file-out": { "type": "string", "description": "Path to the RTT channel output file in file mode." }
       },
       "additionalProperties": false,
       "required": [ "number", "mode" ]
     },
-    "TelnetOptionsType": {
-      "title": "telnet:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/pyOCD-Debugger/#telnet",
-      "description": "Telnet port for connecting remote tools.",
+    "TelnetOptionsType": { "$ref": "#/definitions/StdioOptionsType" },
+    "TelnetOptionType": { "$ref": "#/definitions/StdioOptionType" },
+    "StdioOptionsType": {
+      "title": "stdio:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/pyOCD-Debugger/#stdio",
+      "description": "Standard I/O configuration.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "$ref": "#/definitions/TelnetOptionType" }
+      "items": { "$ref": "#/definitions/StdioOptionType" }
     },
-    "TelnetOptionType": {
+    "StdioOptionType": {
       "type": "object",
       "properties": {
-        "mode": { "enum": [ "off", "server", "file", "console", "monitor" ], "description": "Redirect output mode." },
-        "pname": { "type": "string", "description": "Processor name of the processor (only required for multi-core systems)." },
-        "port": { "type": "number", "description": "Set TCP/IP port number of Telnet Server." },
-        "file": { "type": "string", "description": "Base path and name of the telnet output file (without extension)."}
+        "mode":     { "enum": [ "off", "server", "file", "console", "monitor" ], "description": "Redirect output mode." },
+        "pname":    { "type": "string", "description": "Processor name of the processor (only required for multi-core systems)." },
+        "port":     { "type": "number", "description": "Set TCP/IP port number of Telnet Server." },
+        "file":     { "type": "string", "description": "Legacy explicit path and name of the standard I/O output file." },
+        "file-in":  { "type": "string", "description": "Complete path and filename of the standard I/O input file." },
+        "file-out": { "type": "string", "description": "Complete path and filename of the standard I/O output file." }
       },
       "additionalProperties": false,
       "required": ["mode"]
@@ -2656,8 +2688,10 @@
         "clock":           { "type": "number", "description": "Selected debug clock speed (in Hz)." },
         "dbgconf":         { "type": "string", "description": "Debugger configuration file (pinout, trace)." },
         "start-pname":     { "type": "string", "description": "Debugger connects at start to this processor." },
-        "telnet":          { "$ref": "#/definitions/TelnetOptionsType" },
+        "stdio":           { "$ref": "#/definitions/StdioOptionsType" },
+        "telnet":          { "$ref": "#/definitions/StdioOptionsType", "description": "Legacy alias for stdio." },
         "rtt":             { "$ref": "#/definitions/RttOptionsType" },
+        "trace":           { "$ref": "#/definitions/TraceOptionsType" },
         "systemview":      { "$ref": "#/definitions/SystemViewOptionType" },
         "device-settings": { "$ref": "#/definitions/DeviceSettingsType" }
       },
@@ -2693,6 +2727,17 @@
         "generator":  { "type": "string", "description": "CMake generator to use for the build (default: Ninja)." },
         "configure":  { "type": "array", "description": "Options for the CMake configure command.", "items": { "type": "string" } },
         "target":     { "type": "string", "description": "CMake build target." },
+        "preset": {
+          "type": "object",
+          "description": "Select the CMake configure and build presets.",
+          "properties": {
+            "configure": { "type": "string", "minLength": 1 },
+            "build":     { "type": "string", "minLength": 1 },
+            "binary-dir": { "type": "string", "minLength": 1, "readOnly": true, "description": "Resolved CMake build directory in the generated build description." }
+          },
+          "additionalProperties": false,
+          "required": ["configure", "build"]
+        },
         "images":     { "$ref": "#/definitions/CmakeImagesType" },
         "device":     { "$ref": "#/definitions/ProcessorNameType" },
         "project-id": { "$ref": "#/definitions/ProjectIdType", "description": "Project identifier (default: last sub-dir name of source)." }

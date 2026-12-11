@@ -7,6 +7,7 @@
 
 #include "CtfMetadataWriter.h"
 
+#include "DiagnosticMessages.h"
 #include "CtfMetadataModel.h"
 #include "CtfSchema.h"
 
@@ -229,7 +230,7 @@ static MetadataSymbols collectMetadataSymbols(const std::vector<CtfSourceDescrip
 }
 
 /** @brief Writes the TSDL trace, environment, and clock declarations. */
-static void writeTraceEnvironment(std::ostream& out, const std::string& uuidString, std::uint64_t coreClockHz,
+static void writeTraceEnvironment(std::ostream& out, const std::string& uuidString, const CtfClockDomainDescriptor& clock,
                                   const MetadataSymbols& symbols)
 {
   out << R"(/* CTF 1.8 */
@@ -263,12 +264,16 @@ env {
 
 clock {
     name = swo_clock;
-    precision = 0;
+)";
+  if (clock.uuid.has_value()) {
+    out << "    uuid = \"" << clock.uuid->toString() << "\";\n";
+  }
+  out << R"(    precision = 0;
     offset_s = 0;
     offset = 0;
     absolute = false;
     freq = )"
-      << coreClockHz << R"(;
+      << clock.frequencyHz << R"(;
 };
 )";
 }
@@ -351,7 +356,7 @@ static void writeTypeDefinitions(std::ostream& out, const MetadataSymbols& symbo
   out << R"(typealias enum : uint8_t {
 )";
   std::set<std::string> itmLabels;
-  for (std::uint32_t channel = 1U; channel < 32U; ++channel) {
+  for (std::uint32_t channel = 0U; channel < 32U; ++channel) {
     const auto fallback = "ITM" + std::to_string(channel);
     out << "    " << tsdlString(uniqueEnumLabel(mapValueOrEmpty(symbols.itmNames, channel), fallback, itmLabels))
         << " = " << channel << ",\n";
@@ -736,7 +741,7 @@ static void writeGeneralStreamTypes(std::ostream& out, const CtfMetadataModel& m
       << "} := " << prefix << "_route_t;\n"
       << "typealias enum : uint8_t {\n";
   std::set<std::string> itmLabels;
-  for (std::uint32_t channel = 1U; channel < 32U; ++channel) {
+  for (std::uint32_t channel = 0U; channel < 32U; ++channel) {
     const auto fallback = "ITM" + std::to_string(channel);
     out << "    " << tsdlString(uniqueEnumLabel(mapValueOrEmpty(symbols.itmNames, channel), fallback, itmLabels))
         << " = " << channel << ",\n";
@@ -784,13 +789,13 @@ void CtfMetadataWriter::write(const std::filesystem::path& outputDir, const CtfM
   const auto metadataPath = outputDir / "metadata";
   std::ofstream out(metadataPath, std::ios::out | std::ios::binary | std::ios::trunc);
   if (!out) {
-    throw std::runtime_error("Failed to write CTF metadata " + metadataPath.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::CtfMetadataWrite, metadataPath.string()));
   }
 
   const auto& topology = model.topology();
   if (model.isLegacySingleStreamLayout()) {
     const auto symbols = collectMetadataSymbols(topology.sources);
-    writeTraceEnvironment(out, model.traceUuid().toString(), topology.clockDomains.front().frequencyHz, symbols);
+    writeTraceEnvironment(out, model.traceUuid().toString(), topology.clockDomains.front(), symbols);
     writeTypeDefinitions(out, symbols, model.observedExceptions(topology.streams.front().streamClassId));
     writeStreamDefinition(out);
     writeItmEvent(out);
@@ -809,6 +814,6 @@ void CtfMetadataWriter::write(const std::filesystem::path& outputDir, const CtfM
   }
   out.close();
   if (!out) {
-    throw std::runtime_error("Failed to write CTF metadata " + metadataPath.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::CtfMetadataWrite, metadataPath.string()));
   }
 }

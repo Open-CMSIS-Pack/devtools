@@ -6,6 +6,7 @@
 
 #include "ProjMgrWorker.h"
 #include "ProjMgrLogger.h"
+#include "ProjMgrMlops.h"
 #include "ProjMgrYamlEmitter.h"
 
 #include "CrossPlatformUtils.h"
@@ -127,10 +128,11 @@ bool ProjMgrWorker::AddContexts(ProjMgrParser& parser, ContextDesc& descriptor, 
     context.westOn = true;
     context.west = descriptor.west;
     RteFsUtils::NormalizePath(context.west.app, context.csolution->directory);
+    context.cproject->directory = context.west.app;
     context.cproject->output.baseName = "zephyr/zephyr";
     context.cproject->name = context.west.projectId;
     context.cproject->output.type = { "elf", "hex" };
-    CollectionUtils::PushBackUniquely(context.west.westDefs, "CONFIG_BUILD_OUTPUT_HEX=y");
+    CollectionUtils::PushBackUniquely(context.west.resolvedWestDefines, "CONFIG_BUILD_OUTPUT_HEX=y");
   }
 
   // CMake native project
@@ -292,7 +294,10 @@ bool ProjMgrWorker::ParseContextLayers(ContextItem& context) {
       continue;
     }
     if (CheckContextFilters(clayer.typeFilter, context)) {
-      const auto variable = ProjMgrUtils::GetVariableName(clayer.layer);
+      auto variable = ProjMgrUtils::GetVariableName(clayer.layer);
+      if (regex_match(variable, accessSequencesRegEx) || regex_match(variable, packDirRegEx)) {
+        variable.clear();
+      }
       if (!variable.empty()) {
         context.layerVariables[clayer.type] = variable;
       }
@@ -517,16 +522,32 @@ bool ProjMgrWorker::InitializeModel() {
   return m_kernel->Init();
 }
 
+bool ProjMgrWorker::UpdatePackContexts() {
+  m_packRelevantContexts = m_selectedContexts;
+  if (m_parser && !ProjMgrMlops(this).CollectContexts(m_parser->GetCsolution(), m_packRelevantContexts)) {
+    m_packRelevantContexts.clear();
+    return false;
+  }
+  return true;
+}
+
+const vector<string>& ProjMgrWorker::GetPackContexts() const {
+  return m_packRelevantContexts;
+}
+
 bool ProjMgrWorker::CollectAllRequiredPdscFiles() {
   // Check and collect requirements
   if (m_selectedContexts.empty()) {
     for (const auto& [context,_] : m_contexts) {
       m_selectedContexts.push_back(context);
     }
+    if (!UpdatePackContexts()) {
+      return false;
+    }
   }
   bool success = true;
   m_contextErrMap.clear();
-  for (const auto& context : m_selectedContexts) {
+  for (const auto& context : m_packRelevantContexts) {
     auto& contextItem = m_contexts.at(context);
     if (!CollectRequiredPdscFiles(contextItem, m_packRoot)) {
       success &= false;
@@ -541,7 +562,7 @@ bool ProjMgrWorker::LoadAllRelevantPacks() {
   // Get required pdsc files
   std::list<std::string> pdscFiles;
   bool noPackRequirements = true;
-  for (const auto& context : m_selectedContexts) {
+  for (const auto& context : m_packRelevantContexts) {
     auto& contextItem = m_contexts.at(context);
     noPackRequirements &= contextItem.packRequirements.empty();
     for (const auto& [pdscFile, pathVer] : contextItem.pdscFiles) {
@@ -563,15 +584,23 @@ bool ProjMgrWorker::LoadAllRelevantPacks() {
     ProjMgrLogger::Get().Error("required packs must be specified");
     return false;
   }
+  const set<string> requiredPdscFiles(pdscFiles.begin(), pdscFiles.end());
   // Get installed packs
-  if (noPackRequirements || (m_loadPacksPolicy == LoadPacksPolicy::ALL) || (m_loadPacksPolicy == LoadPacksPolicy::LATEST)) {
+  // Additional MLOps requirements must not disable the default installed-pack fallback
+  // when the selected contexts have no pack requirements.
+  const bool useDefaultPackFallback = (m_loadPacksPolicy == LoadPacksPolicy::DEFAULT) &&
+    all_of(m_selectedContexts.begin(), m_selectedContexts.end(), [this](const string& context) {
+      return m_contexts.at(context).packRequirements.empty();
+    });
+  if (noPackRequirements || useDefaultPackFallback ||
+    (m_loadPacksPolicy == LoadPacksPolicy::ALL) || (m_loadPacksPolicy == LoadPacksPolicy::LATEST)) {
     const bool latest = (m_loadPacksPolicy == LoadPacksPolicy::LATEST) || (m_loadPacksPolicy == LoadPacksPolicy::DEFAULT);
     if (!m_kernel->GetEffectivePdscFiles(pdscFiles, latest)) {
       ProjMgrLogger::Get().Error("parsing installed packs failed");
       return false;
     }
   }
-  if (!m_kernel->LoadAndInsertPacks(m_loadedPacks, pdscFiles)) {
+  if (!m_kernel->LoadAndInsertPacks(m_loadedPacks, pdscFiles, requiredPdscFiles)) {
     ProjMgrLogger::Get().Error("failed to load and insert packs");
     return CheckRteErrors();
   }
@@ -603,7 +632,9 @@ bool ProjMgrWorker::LoadPacks(ContextItem& context) {
   }
   bool deferredFail = false;
   if (!CollectAllRequiredPdscFiles()) {
-    PrintContextErrors(context.name);
+    for (const auto& [contextName, errors] : m_contextErrMap) {
+      PrintContextErrors(contextName);
+    }
     // defer return due to pdsc collection failure
     deferredFail = true;
   }
@@ -2766,16 +2797,42 @@ bool ProjMgrWorker::ProcessDebuggers(ContextItem& context) {
     }
     context.debugger.startPname = m_activeTargetSet.debugger.startPname;
     context.debugger.deviceSettings = m_activeTargetSet.debugger.deviceSettings;
-    for (auto telnet : m_activeTargetSet.debugger.telnet) {
-      if (!telnet.file.empty()) {
-        if (!ProcessSequenceRelative(context, telnet.file, context.csolution->directory, false)) {
+    const auto processFile = [&](std::string& path) {
+      if (path.empty()) {
+        return true;
+      }
+      if (!ProcessSequenceRelative(context, path, context.csolution->directory, false)) {
+        return false;
+      }
+      if (RteFsUtils::IsRelative(path)) {
+        RteFsUtils::NormalizePath(path, context.directories.cprj);
+      }
+      return true;
+    };
+    for (auto stdio : m_activeTargetSet.debugger.stdio) {
+      if (!processFile(stdio.file) || !processFile(stdio.fileIn) || !processFile(stdio.fileOut)) {
+        return false;
+      }
+      context.debugger.stdio[stdio.pname] = { stdio };
+    }
+    for (auto rtt : m_activeTargetSet.debugger.rtt) {
+      for (auto& channel : rtt.channels) {
+        if (!processFile(channel.fileIn) || !processFile(channel.fileOut)) {
           return false;
         }
-        if (RteFsUtils::IsRelative(telnet.file)) {
-          RteFsUtils::NormalizePath(telnet.file, context.directories.cprj);
+      }
+      context.debugger.rtt.push_back(rtt);
+    }
+    for (auto trace : m_activeTargetSet.debugger.trace) {
+      if (!trace.file.empty()) {
+        if (!ProcessSequenceRelative(context, trace.file, context.csolution->directory, false)) {
+          return false;
+        }
+        if (RteFsUtils::IsRelative(trace.file)) {
+          RteFsUtils::NormalizePath(trace.file, context.directories.cprj);
         }
       }
-      context.debugger.telnet[telnet.pname] = { telnet };
+      context.debugger.trace.push_back(trace);
     }
     auto systemView = m_activeTargetSet.debugger.systemView;
     if (!systemView.file.empty()) {
@@ -3100,7 +3157,7 @@ bool ProjMgrWorker::ProcessPrecedences(ContextItem& context, BoardOrDevice proce
   if (!ProcessCompilerPrecedence(compiler, true)) {
     error |= true;
   }
-  if (!context.imageOnly && !ProcessToolchain(context)) {
+  if (!context.imageOnly && context.cmake.configurePreset.empty() && !ProcessToolchain(context)) {
     error |= true;
   }
 
@@ -3133,15 +3190,15 @@ bool ProjMgrWorker::ProcessPrecedences(ContextItem& context, BoardOrDevice proce
     error |= true;
   }
 
-  // Output filenames must be processed after board, device and compiler precedences
-  // but before processing other access sequences
-  if (!ProcessOutputFilenames(context)) {
-    error |= true;
-  }
-
   // Process device and board
   if (process != BoardOrDevice::None && !ProcessDevice(context, process)) {
     CheckMissingPackRequirements(context.name);
+    error |= true;
+  }
+
+  // Output filenames must be processed after board, device and compiler precedences
+  // but before processing other access sequences
+  if (!ProcessOutputFilenames(context)) {
     error |= true;
   }
 
@@ -3332,8 +3389,22 @@ bool ProjMgrWorker::ProcessPrecedences(ContextItem& context, BoardOrDevice proce
   }
 
   // Merge west defines
-  CollectionUtils::AddStringItemsUniquely(context.west.westDefs, context.controls.target.westDefs);
-  CollectionUtils::AddStringItemsUniquely(context.west.westDefs, context.controls.build.westDefs);
+  const auto appendWestDefines = [&](const vector<WestDefineItem>& entries) {
+    for (const auto& entry : entries) {
+      if (CheckCompiler(entry.forCompiler, context.compiler)) {
+        CollectionUtils::AddStringItemsUniquely(context.west.resolvedWestDefines, entry.defines);
+      }
+    }
+  };
+  const auto generatedWestDefines = context.west.resolvedWestDefines;
+  context.west.resolvedWestDefines.clear();
+  appendWestDefines(context.west.westDefines);
+  CollectionUtils::AddStringItemsUniquely(context.west.resolvedWestDefines, generatedWestDefines);
+  appendWestDefines(context.controls.target.westDefines);
+  appendWestDefines(context.controls.build.westDefines);
+  if (!ProcessSequencesRelatives(context, context.west.resolvedWestDefines)) {
+    return false;
+  }
 
   // Includes
   vector<string> projectAddPaths, projectDelPaths;
@@ -3593,6 +3664,19 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
     }
   }
 
+  for (auto& configure : context.cmake.configure) {
+    configure = RteUtils::ExpandAccessSequences(configure, context.variables);
+    if (!GetAndValidateAccessSequence(context, configure)) {
+      return false;
+    }
+    static const regex presetReservedOption(R"(^\s*(--(preset|presets-file)([=\s]|$)|-[BHS]))");
+    if (!context.cmake.configurePreset.empty() && regex_search(configure, presetReservedOption)) {
+      ProjMgrLogger::Get().Error("CMake configure option '" + configure +
+        "' conflicts with preset mode. Select the preset and source in the solution and set binaryDir in the configure preset", context.name);
+      return false;
+    }
+  }
+
   // project, solution, target-type and build-type translation controls
   if (!ProcessSequencesRelatives(context, context.controls.cproject, context.cproject->directory) ||
       !ProcessSequencesRelatives(context, context.controls.csolution, context.csolution->directory) ||
@@ -3638,6 +3722,15 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
 void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem& refContext, const string& sequence, const string& outdir, string& item, bool withHeadingDot) {
   string refContextOutDir = refContext.directories.outdir;
   RteFsUtils::NormalizePath(refContextOutDir, refContext.directories.cprj);
+  const auto outputPath = [&](const auto& output) -> string {
+    if (!output.on) {
+      return {};
+    }
+    if (refContext.cmakeBinaryDir.empty()) {
+      return refContextOutDir + "/" + output.filename;
+    }
+    return output.filename;
+  };
   string regExStr = "\\$";
   string replacement;
   if (sequence == RteConstants::AS_SOLUTION_DIR) {
@@ -3651,19 +3744,19 @@ void ProjMgrWorker::ExpandAccessSequence(ContextItem& context, const ContextItem
     replacement = refContextOutDir;
   } else if (sequence == RteConstants::AS_ELF) {
     regExStr += RteConstants::AS_ELF;
-    replacement = refContext.outputTypes.elf.on ? refContextOutDir + "/" + refContext.outputTypes.elf.filename : "";
+    replacement = outputPath(refContext.outputTypes.elf);
   } else if (sequence == RteConstants::AS_BIN) {
     regExStr += RteConstants::AS_BIN;
-    replacement = refContext.outputTypes.bin.on ? refContextOutDir + "/" + refContext.outputTypes.bin.filename : "";
+    replacement = outputPath(refContext.outputTypes.bin);
   } else if (sequence == RteConstants::AS_HEX) {
     regExStr += RteConstants::AS_HEX;
-    replacement = refContext.outputTypes.hex.on ? refContextOutDir + "/" + refContext.outputTypes.hex.filename : "";
+    replacement = outputPath(refContext.outputTypes.hex);
   } else if (sequence == RteConstants::AS_LIB) {
     regExStr += RteConstants::AS_LIB;
-    replacement = refContext.outputTypes.lib.on ? refContextOutDir + "/" + refContext.outputTypes.lib.filename : "";
+    replacement = outputPath(refContext.outputTypes.lib);
   } else if (sequence == RteConstants::AS_CMSE) {
     regExStr += RteConstants::AS_CMSE;
-    replacement = refContext.outputTypes.cmse.on ? refContextOutDir + "/" + refContext.outputTypes.cmse.filename : "";
+    replacement = outputPath(refContext.outputTypes.cmse);
   } else if (sequence == RteConstants::AS_MAP) {
     regExStr += RteConstants::AS_MAP;
     replacement = refContext.outputTypes.map.on ? refContextOutDir + "/" + refContext.outputTypes.map.filename : "";
@@ -3703,8 +3796,41 @@ void ProjMgrWorker::ExpandPackDir(ContextItem& context, const string& pack, stri
     ProjMgrLogger::Get().Warn("access sequence pack was not loaded: '$Pack(" + pack + ")$'", context.name);
     return;
   }
-  regex regEx = regex(string("\\$") + RteConstants::AS_PACK_DIR + "\\(.*\\)\\$");
-  item = regex_replace(item, regEx, replacement);
+  RteUtils::ReplaceAll(item, string("$") + RteConstants::AS_PACK_DIR + "(" + pack + ")$", replacement);
+}
+
+bool ProjMgrWorker::GetAndValidateAccessSequence(const ContextItem& context, const string& input) {
+  size_t offset = 0;
+  string sequence;
+  return GetAndValidateAccessSequence(context, input, offset, sequence, false);
+}
+
+bool ProjMgrWorker::GetAndValidateAccessSequence(const ContextItem& context, const string& input, size_t& offset,
+  string& sequence, bool allowDynamic) {
+  while ((offset = input.find('$', offset)) != string::npos && input.compare(offset, 2, "${") == 0) {
+    const auto closingBrace = input.find('}', offset + 2);
+    if (closingBrace == string::npos) {
+      break;
+    }
+    offset = closingBrace + 1;
+  }
+  if (offset == string::npos) {
+    return true;
+  }
+  if (!RteUtils::GetAccessSequence(offset, input, sequence, '$', '$')) {
+    ProjMgrLogger::Get().Error("malformed access sequence: '" + input, context.name);
+    return false;
+  }
+  if (offset != string::npos) {
+    smatch matches;
+    if (!allowDynamic ||
+      !((regex_match(sequence, matches, packDirRegEx) && matches.size() == 3) ||
+        (regex_match(sequence, matches, accessSequencesRegEx) && matches.size() == 3))) {
+      ProjMgrLogger::Get().Error("unknown access sequence: '" + sequence + "'", context.name);
+      return false;
+    }
+  }
+  return true;
 }
 
 bool ProjMgrWorker::ProcessSequenceRelative(ContextItem& context, string& item, const string& ref,
@@ -3718,8 +3844,7 @@ bool ProjMgrWorker::ProcessSequenceRelative(ContextItem& context, string& item, 
   while (offset != string::npos) {
     string sequence;
     // get next access sequence
-    if (!RteUtils::GetAccessSequence(offset, input, sequence, '$', '$')) {
-      ProjMgrLogger::Get().Error("malformed access sequence: '" + input, context.name);
+    if (!GetAndValidateAccessSequence(context, input, offset, sequence, true)) {
       return false;
     }
     if (offset != string::npos) {
@@ -3778,10 +3903,6 @@ bool ProjMgrWorker::ProcessSequenceRelative(ContextItem& context, string& item, 
             "' does not exist or is not selected", context.name);
           return false;
         }
-      } else {
-        // access sequence is unknown
-        ProjMgrLogger::Get().Error("unknown access sequence: '" + sequence + "'", context.name);
-        return false;
       }
     }
   }
@@ -4167,7 +4288,7 @@ bool ProjMgrWorker::ListPacks(vector<string>&packs, bool bListMissingPacksOnly, 
   }
   bool reqOk = true;
   m_contextErrMap.clear();
-  for (const auto& selectedContext : m_selectedContexts) {
+  for (const auto& selectedContext : m_packRelevantContexts) {
     ContextItem& context = m_contexts[selectedContext];
     if(!CollectRequiredPdscFiles(context, m_packRoot)) {
       // in case of explicit query for missing pack list,
@@ -4207,6 +4328,7 @@ bool ProjMgrWorker::ListPacks(vector<string>&packs, bool bListMissingPacksOnly, 
       ProjMgrLogger::Get().Error("required packs must be specified");
       return false;
     }
+    const set<string> requiredPdscFiles(pdscFiles.begin(), pdscFiles.end());
     if (pdscFiles.empty() || (m_loadPacksPolicy == LoadPacksPolicy::ALL) || (m_loadPacksPolicy == LoadPacksPolicy::LATEST)) {
       // Get installed packs
       const bool latest = (m_loadPacksPolicy == LoadPacksPolicy::LATEST) || (m_loadPacksPolicy == LoadPacksPolicy::DEFAULT);
@@ -4214,7 +4336,10 @@ bool ProjMgrWorker::ListPacks(vector<string>&packs, bool bListMissingPacksOnly, 
     }
     if (!pdscFiles.empty()) {
       // Load packs and get loaded packs identifiers
-      m_kernel->LoadAndInsertPacks(m_loadedPacks, pdscFiles);
+      if (!m_kernel->LoadAndInsertPacks(m_loadedPacks, pdscFiles, requiredPdscFiles)) {
+        CheckRteErrors();
+        reqOk = false;
+      }
       for (const auto& pack : m_loadedPacks) {
         packsMap[pack->GetID()] = pack->GetPackageFileName();
       }
@@ -4224,7 +4349,7 @@ bool ProjMgrWorker::ListPacks(vector<string>&packs, bool bListMissingPacksOnly, 
       }
       // get available updates for locked packs
       if (bLocked) {
-        for (const auto& selectedContext : m_selectedContexts) {
+        for (const auto& selectedContext : m_packRelevantContexts) {
           ContextItem& context = m_contexts[selectedContext];
           availablePackVersions.merge(context.availablePackVersions);
         }
@@ -4232,7 +4357,7 @@ bool ProjMgrWorker::ListPacks(vector<string>&packs, bool bListMissingPacksOnly, 
     }
 
     if (!m_contextErrMap.empty()) {
-      for (const auto& selectedContext : m_selectedContexts) {
+      for (const auto& selectedContext : m_packRelevantContexts) {
         PrintContextErrors(selectedContext);
       }
       reqOk = false;
@@ -5228,6 +5353,7 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem& context, BuildType& b
 bool ProjMgrWorker::ParseContextSelection(
   const vector<string>& contextSelection, const bool checkCbuildSet)
 {
+  m_packRelevantContexts.clear();
   vector<string> ymlOrderedContexts;
   ListContexts(ymlOrderedContexts, RteUtils::EMPTY_STRING, true);
 
@@ -5318,7 +5444,10 @@ bool ProjMgrWorker::ParseContextSelection(
     }
 
     // Parse context layers
-    for (const auto& context : m_selectedContexts) {
+    if (!UpdatePackContexts()) {
+      return false;
+    }
+    for (const auto& context : m_packRelevantContexts) {
       if (!ParseContextLayers(m_contexts[context])) {
         return false;
       }
@@ -5570,6 +5699,18 @@ StrSet ProjMgrWorker::GetValidSets(ContextItem& context, const string& clayer) {
 }
 
 bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
+  using Generator = ResolvedCmakePresets::Generator;
+  auto presetGenerator = Generator::SingleConfig;
+  if (!context.cmake.configurePreset.empty()) {
+    try {
+      const auto presets = ResolveCmakePresets(context);
+      context.cmakeBinaryDir = presets.binaryDir;
+      presetGenerator = presets.generator;
+    } catch (const exception& e) {
+      ProjMgrLogger::Get().Error(e.what(), context.name, context.csolution->path);
+      return false;
+    }
+  }
   // get base name and output types from project and project setups
   context.outputTypes = {};
   context.cproject->output.baseName =
@@ -5599,6 +5740,9 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   if (baseName.empty()) {
     baseName = context.cproject->name;
   }
+  if (!GetAndValidateAccessSequence(context, baseName)) {
+    return false;
+  }
 
   for (const auto& image : context.cmake.images) {
     ProjMgrUtils::SetOutputType(image.type, context.outputTypes);
@@ -5625,7 +5769,18 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   // set output filename for each required output type
   const string toolchain = affixesMap.find(context.toolchain.name) != affixesMap.end() ? context.toolchain.name : "";
   if (context.outputTypes.elf.on) {
+    if (presetGenerator != Generator::SingleConfig && context.cmake.images.empty()) {
+      context.outputTypes.elf.on = false;
+      const string preset = presetGenerator == Generator::MultiConfig ? "multi-config CMake presets" :
+        "CMake presets without a known generator";
+      ProjMgrLogger::Get().Error(preset + " require explicit 'cmake.images' paths relative to binaryDir",
+        context.name, context.csolution->path);
+      return false;
+    }
     context.outputTypes.elf.filename = baseName + ((context.westOn || context.cmakeOn) ? ".elf" : get<0>(affixesMap.at(toolchain)));
+    if (context.cmake.images.empty() && !context.cmakeBinaryDir.empty()) {
+      RteFsUtils::NormalizePath(context.outputTypes.elf.filename, context.cmakeBinaryDir);
+    }
   }
   if (context.outputTypes.lib.on) {
     context.outputTypes.lib.filename = get<1>(affixesMap.at(toolchain)) + baseName + get<2>(affixesMap.at(toolchain));
@@ -5636,15 +5791,30 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   if (context.outputTypes.bin.on) {
     context.outputTypes.bin.filename = baseName + ".bin";
   }
-  for (const auto& image : context.cmake.images) {
+  for (auto& image : context.cmake.images) {
+    image.image = RteUtils::ExpandAccessSequences(image.image, context.variables);
+    if (!GetAndValidateAccessSequence(context, image.image)) {
+      return false;
+    }
+    string filename = image.image;
+    if (!context.cmakeBinaryDir.empty()) {
+      const fs::path binaryDir = context.cmakeBinaryDir;
+      const auto file = (binaryDir / filename).lexically_normal();
+      const auto relative = file.lexically_relative(binaryDir);
+      if (relative.empty() || relative == "." || *relative.begin() == "..") {
+        ProjMgrLogger::Get().Error("CMake preset image is outside binaryDir: " + file.generic_string(), context.name);
+        return false;
+      }
+      filename = file.generic_string();
+    }
     if (image.type == RteConstants::OUTPUT_TYPE_ELF) {
-      context.outputTypes.elf.filename = image.image;
+      context.outputTypes.elf.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_HEX) {
-      context.outputTypes.hex.filename = image.image;
+      context.outputTypes.hex.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_BIN) {
-      context.outputTypes.bin.filename = image.image;
+      context.outputTypes.bin.filename = filename;
     } else if (image.type == RteConstants::OUTPUT_TYPE_LIB) {
-      context.outputTypes.lib.filename = image.image;
+      context.outputTypes.lib.filename = filename;
     }
   }
   if (context.outputTypes.map.on) {
@@ -5652,6 +5822,9 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   }
   if (context.outputTypes.cmse.on) {
     context.outputTypes.cmse.filename = baseName + "_CMSE_Lib.o";
+    if (!context.cmakeBinaryDir.empty()) {
+      RteFsUtils::NormalizePath(context.outputTypes.cmse.filename, context.cmakeBinaryDir);
+    }
   }
   return true;
 }
@@ -5749,11 +5922,10 @@ bool ProjMgrWorker::ListConfigFiles(vector<string>& configFiles) {
     const auto& context = m_contexts.at(contextName);
     if (!context.configFiles.empty()) {
       for (const auto& [component, fileInstances] : context.configFiles) {
-        string configEntry = component + ":";
         for (const auto& fi : fileInstances) {
           // get absolute path to file instance
           const string absFile = fs::path(context.cproject->directory).append(fi.second->GetInstanceName()).generic_string();
-          configEntry += "\n    - " + absFile;
+          string configEntry = absFile;
           // get base version
           const string baseVersion = fi.second->GetSemVer(true);
           configEntry += " (base@" + baseVersion + ")";
@@ -5762,8 +5934,11 @@ bool ProjMgrWorker::ListConfigFiles(vector<string>& configFiles) {
           if (updateVersion != baseVersion) {
             configEntry += " (update@" + updateVersion + ")";
           }
+          if (!component.empty()) {
+            configEntry += " - component: " + component;
+          }
+          CollectionUtils::PushBackUniquely(configFiles, configEntry);
         }
-        CollectionUtils::PushBackUniquely(configFiles, configEntry);
       }
     }
   }
@@ -5786,6 +5961,9 @@ bool ProjMgrWorker::ProcessGlobalGenerators(ContextItem* selectedContext, const 
         continue;
       }
       m_selectedContexts.push_back(context.name);
+    }
+    if (!UpdatePackContexts()) {
+      return false;
     }
   }
   // parse layers and process selected contexts
@@ -5845,7 +6023,7 @@ bool ProjMgrWorker::ProcessGlobalGenerators(ContextItem* selectedContext, const 
       projectType = type;
       siblings = contexts;
       m_selectedContexts = siblings;
-      return true;
+      return UpdatePackContexts();
     }
   }
   return false;
@@ -6437,7 +6615,7 @@ void ProjMgrWorker::FormatResolvedPackIds() {
     const auto& realPackId = loadedPack->GetPackageID();
     realPackIds[RteUtils::ToLower(realPackId)] = realPackId;
   }
-  for (auto& contextName : m_selectedContexts) {
+  for (const auto& contextName : m_packRelevantContexts) {
     auto& contextItem = m_contexts[contextName];
     for (auto& [_, resolvedPackIds] : contextItem.userInputToResolvedPackIdMap) {
       map<string, PackageItem> formattedPackIds;

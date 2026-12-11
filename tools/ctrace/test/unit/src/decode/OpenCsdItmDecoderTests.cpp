@@ -509,7 +509,7 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderClosesUnresolvedRouteLossAtE
   EXPECT_EQ(losses.front()->route, route2);
   EXPECT_EQ(losses.front()->sourceIndex, 5U);
   EXPECT_EQ(losses.front()->rawBytesConsumed, 11U);
-  EXPECT_NE(losses.front()->errorMessage.find("no later hardware SYNC"), std::string::npos);
+  EXPECT_NE(formatTraceMessage(losses.front()->errorMessage, TraceMessageStyle::Detailed).find("no later hardware SYNC"), std::string::npos);
 }
 
 TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderRejectsFatalResponseAndInvalidRootProgress)
@@ -550,7 +550,7 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderRejectsFatalResponseAndInval
     EXPECT_EQ(std::string(error.what()).find("invalid ITM packet header"), std::string::npos);
   }
   ASSERT_EQ(mixedSink.elements().size(), 1U);
-  EXPECT_NE(mixedSink.elements().front().errorMessage.find("system error"), std::string::npos);
+  EXPECT_NE(formatTraceMessage(mixedSink.elements().front().errorMessage, TraceMessageStyle::Detailed).find("system error"), std::string::npos);
   EXPECT_TRUE(mixedScript->routeResetCalls.empty());
 }
 
@@ -804,6 +804,74 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderPreservesRoutedIncompleteTai
   EXPECT_EQ(issues.front()->issueSeverity, TraceIssueSeverity::Error);
 }
 
+TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderPreservesEventsBeforePacketInTruncatedFrame)
+{
+  const TraceRouteIdentity route{TraceRouteId{0U}, 1U};
+  const auto complete = memoryAlignedFrames({
+      {1U, itmHardwareSync()},
+      {1U, itmSoftwarePacket(1U, 'A')},
+      {1U, FormattedTraceTestSupport::itmLocalTimestampPacket(16U)},
+      {1U, itmSoftwarePacket(2U, 4U, 0x44332211U)},
+  });
+  ASSERT_EQ(complete.size(), 32U);
+
+  {
+    CollectingOpenCsdElementSink sink;
+    OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink);
+    decoder.push(complete.data(), static_cast<std::uint32_t>(complete.size()));
+    EXPECT_EQ(decoder.finish().bytesIn, complete.size());
+    std::vector<std::uint32_t> values;
+    for (const auto& element : sink.elements()) {
+      EXPECT_FALSE(element.issueCode.has_value());
+      if (element.kind == OpenCsdTraceElement::Kind::Software) {
+        values.push_back(element.value);
+      }
+    }
+    const std::vector<std::uint32_t> expected{'A', 0x44332211U};
+    EXPECT_EQ(values, expected);
+  }
+
+  for (std::size_t tailSize = 1U; tailSize < 16U; ++tailSize) {
+    SCOPED_TRACE(tailSize);
+    const std::vector<std::uint8_t> capture(complete.begin(), complete.begin() + 16U + tailSize);
+    const auto completeBytes = static_cast<std::uint32_t>(capture.size() - capture.size() % 16U);
+    ASSERT_EQ(completeBytes, 16U);
+
+    CollectingOpenCsdElementSink sink;
+    OpenCsdItmDecoder decoder({route}, OpenCsdItmInputMode::CoreSightFormatted, sink);
+    decoder.push(capture.data(), completeBytes);
+    try {
+      (void)decoder.finish();
+      FAIL() << "the ITM packet crossing into the withheld frame must remain incomplete";
+    } catch (const OpenCsdFatalError& error) {
+      EXPECT_EQ(error.bytesProcessed(), completeBytes);
+    }
+
+    std::vector<const OpenCsdTraceElement*> software;
+    std::vector<const OpenCsdTraceElement*> issues;
+    for (const auto& element : sink.elements()) {
+      if (element.kind == OpenCsdTraceElement::Kind::Software) {
+        software.push_back(&element);
+      }
+      if (element.issueCode.has_value()) {
+        issues.push_back(&element);
+      }
+    }
+    ASSERT_EQ(software.size(), 1U); // Never fabricate the second event from a partial frame.
+    EXPECT_EQ(software.front()->route, route);
+    EXPECT_EQ(software.front()->channel, 1U);
+    EXPECT_EQ(software.front()->value, static_cast<std::uint32_t>('A'));
+    ASSERT_EQ(issues.size(), 1U);
+    EXPECT_EQ(issues.front()->route, route);
+    EXPECT_EQ(issues.front()->issueCode, TraceIssueCode::OpenCsdIncompleteTail);
+    EXPECT_EQ(issues.front()->issueSeverity, TraceIssueSeverity::Error);
+    EXPECT_EQ(std::count_if(sink.elements().begin(), sink.elements().end(), [](const auto& element) {
+                return element.kind == OpenCsdTraceElement::Kind::LocalTimestamp && element.tcyc == 16U;
+              }),
+              1);
+  }
+}
+
 TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderSkipsInitialUnassignedDataAndDecodesLaterPayload)
 {
   const TraceRouteIdentity route{TraceRouteId{0U}, 1U};
@@ -891,7 +959,7 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderReportsNeverSynchronizedRout
   EXPECT_EQ(error.issueSeverity, TraceIssueSeverity::Error);
   EXPECT_EQ(error.route, route);
   EXPECT_EQ(error.sourceIndex, 0U);
-  EXPECT_EQ(error.errorMessage,
+  EXPECT_EQ(formatTraceMessage(error.errorMessage, TraceMessageStyle::Detailed),
             "no hardware ITM SYNC before end of input; "
             "first formatter group at raw offset 0");
   const auto missingSync = std::find_if(discarded.begin(), discarded.end(), [](const auto& skipped) {
@@ -938,7 +1006,7 @@ TEST(CtraceUnitTests, testFormattedOpenCsdItmDecoderKeepsHealthyAndUnobservedRou
     if (element.issueCode == TraceIssueCode::OpenCsdMissingSync) {
       ++missingSync;
       EXPECT_EQ(element.route, unsynchronized);
-      EXPECT_NE(element.errorMessage.find("no hardware ITM SYNC"), std::string::npos);
+      EXPECT_NE(formatTraceMessage(element.errorMessage, TraceMessageStyle::Detailed).find("no hardware ITM SYNC"), std::string::npos);
     }
     if (element.route == unsynchronized) {
       EXPECT_NE(element.kind, OpenCsdTraceElement::Kind::Software);
@@ -1460,6 +1528,66 @@ TEST(CtraceUnitTests, testOpenCsdItmDecoderHandlesFlushRecoveryAndTimeout)
   EXPECT_TRUE(timeout.sink().hasIssue(TraceIssueCode::OpenCsdWaitTimeout));
 }
 
+TEST(CtraceUnitTests, testFormattedResetRetainsTypedSetupFailureThroughFatalAndIssuePaths)
+{
+  class SetupFailureSession final : public OpenCsdItmSessionInterface {
+  public:
+    explicit SetupFailureSession(OpenCsdErrorController& errors) : m_errors(errors) {}
+
+    ocsd_datapath_resp_t pushData(ocsd_trc_index_t index, std::uint32_t size, const std::uint8_t*,
+                                  std::uint32_t& processed) override
+    {
+      processed = size;
+      const ocsdError error(OCSD_ERR_SEV_ERROR, OCSD_ERR_INVALID_PCKT_HDR, index, 1U, "bad packet");
+      m_errors.LogError(0U, &error);
+      return OCSD_RESP_ERR_CONT;
+    }
+    ocsd_datapath_resp_t flush() override { return OCSD_RESP_CONT; }
+    ocsd_datapath_resp_t endOfTrace() override { return OCSD_RESP_CONT; }
+    ocsd_datapath_resp_t resetRoute(std::uint8_t, ocsd_trc_index_t) override
+    {
+      OpenCsdSessionValidation::requireSuccess(OCSD_ERR_MEM, TraceSetupOperation::ResolveDecoderInput);
+      return OCSD_RESP_CONT;
+    }
+
+  private:
+    OpenCsdErrorController& m_errors;
+  };
+
+  CollectingOpenCsdElementSink sink;
+  const OpenCsdItmSessionFactory factory = [](OpenCsdPacketCollector&, OpenCsdErrorController& errors) {
+    return std::make_unique<SetupFailureSession>(errors);
+  };
+  OpenCsdItmDecoder decoder({TraceRouteIdentity{TraceRouteId{0U}, 1U}},
+                             OpenCsdItmInputMode::CoreSightFormatted, sink, factory);
+  const std::array<std::uint8_t, 16U> frame{};
+  try {
+    decoder.push(frame.data(), frame.size());
+    FAIL() << "a failed route reset must abort the formatted input";
+  } catch (const OpenCsdFatalError& error) {
+    EXPECT_EQ(error.message().phase, TraceAbortPhase::RouteReset);
+    const auto* failure = std::get_if<TraceFormattedSessionFailure>(&error.message().data);
+    ASSERT_NE(failure, nullptr);
+    ASSERT_TRUE(failure->setup.has_value());
+    EXPECT_EQ(failure->setup->operation, TraceSetupOperation::ResolveDecoderInput);
+    EXPECT_EQ(failure->setup->errorCode, static_cast<int>(OCSD_ERR_MEM));
+    EXPECT_TRUE(failure->detail.empty());
+    EXPECT_NE(std::string(error.what()).find("OpenCSD route-local decoder reset failed: "
+                                           "formatted OpenCSD session operation failed: "), std::string::npos);
+    EXPECT_NE(std::string(error.what()).find("failed to resolve OpenCSD decoder input"), std::string::npos);
+    EXPECT_NE(std::string(error.what()).find(" at raw input offset "), std::string::npos);
+    EXPECT_EQ(formatTraceMessage(error.message(), TraceMessageStyle::Compact),
+              "OpenCSD route reset failed: OpenCSD session operation failed");
+  }
+
+  ASSERT_FALSE(sink.elements().empty());
+  const auto* issue = std::get_if<TraceFormattedSessionFailure>(&sink.elements().back().errorMessage.data);
+  ASSERT_NE(issue, nullptr);
+  ASSERT_TRUE(issue->setup.has_value());
+  EXPECT_EQ(issue->setup->operation, TraceSetupOperation::ResolveDecoderInput);
+  EXPECT_EQ(issue->setup->errorCode, static_cast<int>(OCSD_ERR_MEM));
+}
+
 TEST(CtraceUnitTests, testOpenCsdItmDecoderReportsResetAndInitializationFailures)
 {
   ScriptedDecoderHarness reset;
@@ -1502,6 +1630,77 @@ TEST(CtraceUnitTests, testOpenCsdItmSessionUsesRouteLocalResetForSingleInput)
   EXPECT_NE(errors.decide(session.endOfTrace()).action, OpenCsdErrorController::Action::Abort);
 }
 
+TEST(CtraceUnitTests, testOpenCsdItmSessionRecoversAfterUnsynchronizedBlockEndsAtFlushBoundary)
+{
+  for (const auto prefixSize : {8U, 16U}) {
+    SCOPED_TRACE(prefixSize);
+    CollectingOpenCsdElementSink sink;
+    OpenCsdPacketCollector collector(TraceRouteIdentity{}, sink);
+    OpenCsdErrorController errors;
+    OpenCsdItmSession session(collector, errors);
+
+    // OpenCSD flushes eight unsynchronized bytes at a time. Ending a block here
+    // also flushes an empty packet buffer before the next block supplies SYNC.
+    const std::vector<std::uint8_t> prefix(prefixSize, 0x55U);
+    std::uint32_t processed = 0U;
+    errors.beginDataPathCall();
+    auto response = session.pushData(0U, prefixSize, prefix.data(), processed);
+    ASSERT_EQ(response, OCSD_RESP_CONT);
+    EXPECT_EQ(processed, prefixSize);
+    EXPECT_TRUE(errors.decide(response).errors.empty());
+    EXPECT_TRUE(sink.elements().empty());
+
+    auto synchronized = itmHardwareSync();
+    const auto syncSize = synchronized.size();
+    const auto software = itmSoftwarePacket(1U, 'A');
+    synchronized.insert(synchronized.end(), software.begin(), software.end());
+    errors.beginDataPathCall();
+    response = session.pushData(prefixSize, static_cast<std::uint32_t>(synchronized.size()),
+                                 synchronized.data(), processed);
+    ASSERT_EQ(response, OCSD_RESP_CONT);
+    EXPECT_EQ(processed, synchronized.size());
+    EXPECT_TRUE(errors.decide(response).errors.empty());
+    errors.beginDataPathCall();
+    response = session.endOfTrace();
+    EXPECT_EQ(response, OCSD_RESP_CONT);
+    EXPECT_TRUE(errors.decide(response).errors.empty());
+
+    ASSERT_EQ(sink.elements().size(), 2U);
+    EXPECT_EQ(sink.elements()[0].kind, OpenCsdTraceElement::Kind::Sync);
+    EXPECT_EQ(sink.elements()[0].sourceIndex, prefixSize);
+    const auto& decoded = sink.elements()[1];
+    EXPECT_EQ(decoded.kind, OpenCsdTraceElement::Kind::Software);
+    EXPECT_EQ(decoded.sourceIndex, prefixSize + syncSize);
+    EXPECT_EQ(decoded.route, TraceRouteIdentity{});
+    EXPECT_EQ(decoded.channel, 1U);
+    EXPECT_EQ(decoded.size, 1U);
+    EXPECT_EQ(decoded.value, 'A');
+  }
+}
+
+TEST(CtraceUnitTests, testEmptySessionSetupErrorRetainsInitializationIssueFallback)
+{
+  CollectingOpenCsdElementSink sink;
+  const OpenCsdItmSessionFactory factory =
+      [](OpenCsdPacketCollector&, OpenCsdErrorController&) -> std::unique_ptr<OpenCsdItmSessionInterface> {
+    throw OpenCsdItmSessionError("");
+  };
+  const auto fatal = captureExceptionMessage<OpenCsdFatalError>([&] {
+    OpenCsdItmDecoder decoder(std::vector<TraceRouteIdentity>{TraceRouteIdentity{}},
+                              OpenCsdItmInputMode::Single, sink, factory);
+  });
+  ASSERT_TRUE(fatal.has_value());
+  EXPECT_TRUE(fatal->empty()) << "The original foreign exception detail remains unchanged";
+  ASSERT_EQ(sink.elements().size(), 1U);
+  const auto& element = sink.elements().front();
+  ASSERT_EQ(element.issueCode, TraceIssueCode::OpenCsdInitializationError);
+  const TraceIssueEvent issue{*element.issueCode, element.issueSeverity, element.errorMessage};
+  EXPECT_EQ(formatTraceIssue(issue, element.sourceIndex, TraceMessageStyle::Detailed),
+            "OpenCSD initialization failed");
+  EXPECT_EQ(formatTraceIssue(issue, element.sourceIndex, TraceMessageStyle::Compact),
+            "OpenCSD initialization failed");
+}
+
 TEST(CtraceUnitTests, testOpenCsdItmSessionUsesSingleChannelAndAssociatedErrorLogger)
 {
   CollectingOpenCsdElementSink sink;
@@ -1529,15 +1728,15 @@ TEST(CtraceUnitTests, testOpenCsdItmSessionUsesSingleChannelAndAssociatedErrorLo
 TEST(CtraceUnitTests, testOpenCsdSessionValidationRejectsInvalidApiResults)
 {
   const std::uint32_t object = 1U;
-  EXPECT_NO_THROW(OpenCsdSessionValidation::requireObject(&object, "valid object"));
-  EXPECT_THROW(OpenCsdSessionValidation::requireObject(nullptr, "missing object"), OpenCsdItmSessionError);
+  EXPECT_NO_THROW(OpenCsdSessionValidation::requireObject(&object, TraceSetupOperation::DecoderComponent));
+  EXPECT_THROW(OpenCsdSessionValidation::requireObject(nullptr, TraceSetupOperation::DecoderComponent), OpenCsdItmSessionError);
 
-  EXPECT_NO_THROW(OpenCsdSessionValidation::requireSuccess(OCSD_OK, "successful call"));
+  EXPECT_NO_THROW(OpenCsdSessionValidation::requireSuccess(OCSD_OK, TraceSetupOperation::CreateDecoder));
   const auto message = captureExceptionMessage<OpenCsdItmSessionError>(
-      [] { OpenCsdSessionValidation::requireSuccess(OCSD_ERR_MEM, "decoder setup failed"); });
+      [] { OpenCsdSessionValidation::requireSuccess(OCSD_ERR_MEM, TraceSetupOperation::CreateDecoder); });
   ASSERT_TRUE(message.has_value());
   EXPECT_NE(message->find("OCSD_ERR_MEM"), std::string::npos);
-  EXPECT_NE(message->find("decoder setup failed"), std::string::npos);
+  EXPECT_NE(message->find("failed to create OpenCSD decoder"), std::string::npos);
 }
 
 TEST(CtraceUnitTests, testOpenCsdItmDecoderReportsWarningResponsesWithoutDuplicatingCallbacks)
@@ -1571,7 +1770,7 @@ TEST(CtraceUnitTests, testOpenCsdItmDecoderReportsWarningResponsesWithoutDuplica
             ++warnings;
             EXPECT_EQ(element.issueSeverity, TraceIssueSeverity::Warning);
             EXPECT_FALSE(element.discontinuity);
-            EXPECT_NE(element.errorMessage.find(severity == OCSD_ERR_SEV_WARN ? "native callback detail"
+            EXPECT_NE(formatTraceMessage(element.errorMessage, TraceMessageStyle::Detailed).find(severity == OCSD_ERR_SEV_WARN ? "native callback detail"
                                                                             : "OCSD_RESP_WARN_"),
                       std::string::npos);
           }

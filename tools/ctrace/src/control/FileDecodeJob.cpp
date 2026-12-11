@@ -7,32 +7,37 @@
 
 #include "FileDecodeJob.h"
 
+#include "DiagnosticMessages.h"
 #include "CliOptions.h"
 #include "csv/CsvFileOutput.h"
 #include "ctf/CtfBundleOutput.h"
 #include "CortexMStreamDecoder.h"
+#include "CoreSightFormatter.h"
 #include "DecodeConsumers.h"
 #include "DecodePipeline.h"
 #include "DiagnosticSink.h"
 #include "OpenCsdItmDecoder.h"
 #include "OutputRequirements.h"
+#include "ProductInfo.h"
+#include "RawDiagnosticSink.h"
+#include "TraceMessages.h"
 #include "TraceOutput.h"
 #include "TraceOutputConfig.h"
 #include "TraceRunConfig.h"
 #include "CtraceRunMeta.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <iomanip>
 #include <ios>
 #include <memory>
 #include <map>
 #include <optional>
-#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -46,30 +51,36 @@ public:
   };
 
   /** @brief Reads one already opened and preflighted raw trace input. */
-  RawFileReader(std::filesystem::path path, std::istream& stream)
+  RawFileReader(std::filesystem::path path, std::istream& stream, std::optional<std::uint64_t> byteLimit)
     : m_path(std::move(path)),
       m_stream(stream),
-      m_buffer(64U * 1024U)
+      m_buffer(64U * 1024U),
+      m_remaining(byteLimit)
   {
   }
 
   /** @brief Returns the next raw byte chunk. */
   ReadResult read()
   {
-    if (m_eof) {
+    if (m_eof || m_remaining == 0U) {
       return {{}, true};
     }
 
-    m_stream.read(reinterpret_cast<char*>(m_buffer.data()), static_cast<std::streamsize>(m_buffer.size()));
+    const auto requested = m_remaining.has_value() ? std::min<std::uint64_t>(m_buffer.size(), *m_remaining)
+                                                   : m_buffer.size();
+    m_stream.read(reinterpret_cast<char*>(m_buffer.data()), static_cast<std::streamsize>(requested));
     const auto readBytes = m_stream.gcount();
     if (readBytes > 0) {
+      if (m_remaining.has_value()) {
+        *m_remaining -= static_cast<std::uint64_t>(readBytes);
+      }
       if (m_stream.eof()) {
         m_eof = true;
       }
       return {{m_buffer.data(), static_cast<std::size_t>(readBytes)}, false};
     }
     if (m_stream.bad()) {
-      throw std::runtime_error("failed to read input file: " + m_path.string());
+      throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputReadFailed, m_path.string()));
     }
     m_eof = true;
     return {{}, true};
@@ -79,20 +90,33 @@ private:
   std::filesystem::path m_path;
   std::istream& m_stream;
   std::vector<std::uint8_t> m_buffer;
+  std::optional<std::uint64_t> m_remaining;
   bool m_eof = false;
 };
+
+/** @brief Retains the incomplete final formatter frame even if decoding fails before reaching it. */
+static TraceRawTail readRawTail(const std::filesystem::path& path, std::istream& stream, std::uint64_t size)
+{
+  const auto tailSize = size % CoreSightFormatter::kMemoryAlignedFrameSize;
+  TraceRawTail tail{size - tailSize, std::vector<std::uint8_t>(tailSize)};
+  if (tail.bytes.empty()) {
+    return tail;
+  }
+
+  stream.seekg(static_cast<std::streamoff>(tail.rawOffset), std::ios::beg);
+  stream.read(reinterpret_cast<char*>(tail.bytes.data()), static_cast<std::streamsize>(tail.bytes.size()));
+  stream.seekg(0, std::ios::beg);
+  if (!stream) {
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputReadFailed, path.string()));
+  }
+  return tail;
+}
 
 /** @brief Formats input size, elapsed time, throughput, and the trace/diagnostic record count. */
 static std::string decodeSummary(const DecodeResult& decode, std::chrono::steady_clock::duration elapsed)
 {
   const auto seconds = std::chrono::duration<double>(elapsed).count();
-  const auto mebibytes = static_cast<double>(decode.bytesIn) / (1024.0 * 1024.0);
-  const auto mebibytesPerSecond = seconds > 0.0 ? mebibytes / seconds : 0.0;
-
-  std::ostringstream out;
-  out << "processed " << decode.bytesIn << " input bytes in " << std::fixed << std::setprecision(3) << seconds
-      << " s (" << std::setprecision(2) << mebibytesPerSecond << " MiB/s); trace/diagnostic records: " << decode.eventsOut;
-  return out.str();
+  return decodeSummaryMessage(decode.bytesIn, seconds, decode.eventsOut);
 }
 
 /** @brief Converts normalized trace-run routes into semantic decoder routes. */
@@ -145,21 +169,23 @@ static TraceOutputRequest outputRequest(const CliOptions& options)
   };
 }
 
-/** @brief Creates the output backends enabled by a validated plan. */
-static std::vector<std::unique_ptr<TraceOutput>> createConfiguredOutputs(const TraceOutputPlan& outputPlan,
-                                                                         DiagnosticSink& diagnostics)
+/** @brief Owns configured backends and borrows access to CTF completion metadata. */
+struct ConfiguredOutputs {
+  std::vector<std::unique_ptr<TraceOutput>> backends;
+  CtfBundleOutput* ctf = nullptr;
+};
+
+/** @brief Creates backends and retains non-owning access to completed CTF metadata. */
+static ConfiguredOutputs createConfiguredOutputs(const TraceOutputPlan& outputPlan, DiagnosticSink& diagnostics)
 {
-  std::vector<std::unique_ptr<TraceOutput>> outputs;
+  ConfiguredOutputs outputs;
   if (outputPlan.ctf.has_value()) {
-    outputs.push_back(std::make_unique<CtfBundleOutput>(*outputPlan.ctf, &diagnostics));
-    diagnostics.report({
-        DiagnosticSink::Severity::Info,
-        "configured Trace Compass XML",
-        {{"path", outputPlan.ctf->traceCompassXmlPath.string()}},
-    });
+    auto ctf = std::make_unique<CtfBundleOutput>(*outputPlan.ctf, &diagnostics);
+    outputs.ctf = ctf.get();
+    outputs.backends.push_back(std::move(ctf));
   }
   if (outputPlan.csv.has_value()) {
-    outputs.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection));
+    outputs.backends.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection));
   }
   return outputs;
 }
@@ -167,15 +193,41 @@ static std::vector<std::unique_ptr<TraceOutput>> createConfiguredOutputs(const T
 /** @brief Reports the normalized trace-run model selected for one decode job. */
 static void reportTraceRunMeta(const CtraceRunMeta& meta, DiagnosticSink& diagnostics)
 {
-  diagnostics.report({
+  DiagnosticSink::Event diagnostic{
       DiagnosticSink::Severity::Info,
-      "applied ctrace-run meta",
+      formatMessage(MessageId::AppliedTraceMetadata),
       {
           {"path", meta.configPath()},
           {"routes", std::to_string(meta.routes().size())},
           {"sources", std::to_string(sourceCount(meta))},
       },
-  });
+  };
+  diagnostic.visibility = DiagnosticSink::Visibility::Verbose;
+  diagnostics.report(diagnostic);
+}
+
+/** @brief Reports the file identity and byte-coordinate contract once per input. */
+static void reportRawInput(const TraceRunInputDescriptor& input, DiagnosticSink& diagnostics)
+{
+  std::error_code error;
+  const auto absolutePath = std::filesystem::absolute(input.path(), error);
+  const bool formatted = input.format() == TraceRunFormat::Formatted;
+  DiagnosticSink::Event diagnostic{
+      DiagnosticSink::Severity::Info,
+      formatMessage(MessageId::RawInputInspection),
+      {
+          {"input_path", error ? input.path().string() : absolutePath.string()},
+          {"input_size", std::to_string(input.size())},
+          {"format", formatted ? "formatted" : "unformatted"},
+          {"framing", formatted ? "memory-aligned-16" : "none"},
+          {"config", input.metadata().configPath()},
+          {"ctrace_version", CtraceVersion},
+          {"offset_unit", "byte"},
+          {"offset_base", "0"},
+      },
+  };
+  diagnostic.visibility = DiagnosticSink::Visibility::Verbose;
+  diagnostics.report(diagnostic);
 }
 
 /** @brief Reports the timestamp prescaler applied to every normalized route. */
@@ -190,7 +242,10 @@ static void reportTimestampPrescalers(const CtraceRunMeta& meta, DiagnosticSink&
     if (route.processorName.has_value()) {
       context.emplace_back("pname", *route.processorName);
     }
-    diagnostics.report({DiagnosticSink::Severity::Info, "using timestamp prescaler", std::move(context)});
+    DiagnosticSink::Event diagnostic{DiagnosticSink::Severity::Info,
+                                     formatMessage(MessageId::UsingTimestampPrescaler), std::move(context)};
+    diagnostic.visibility = DiagnosticSink::Visibility::Verbose;
+    diagnostics.report(diagnostic);
   }
 }
 
@@ -205,21 +260,25 @@ createDecodePipeline(const std::vector<CortexMDecodeRoute>& routes, OpenCsdItmIn
   }
   return std::make_unique<DecodePipeline>(
       routes, inputMode, consumers, [&diagnostics](std::uint8_t traceBusId, std::uint64_t sourceOffset) {
-        diagnostics.report({
+        DiagnosticSink::Event diagnostic{
             DiagnosticSink::Severity::Warning,
-            "skipping unsupported formatted CoreSight trace source",
+            formatMessage(MessageId::SkippingUnsupportedTraceSource),
             {
                 {"stream", std::to_string(traceBusId)},
-                {"rawOffset", std::to_string(sourceOffset)},
             },
-        });
+        };
+        diagnostic.rawLocation = RawDiagnosticLocation{};
+        diagnostic.rawLocation->offset = sourceOffset;
+        diagnostic.rawLocation->kind = RawDiagnosticLocation::Kind::FormatterGroup;
+        diagnostics.report(diagnostic);
       });
 }
 
 /** @brief Streams one preflighted raw input through its configured decode pipeline. */
-static DecodeResult decodeRawInput(const std::filesystem::path& path, std::istream& stream, DecodePipeline& pipeline)
+static DecodeResult decodeRawInput(const std::filesystem::path& path, std::istream& stream, DecodePipeline& pipeline,
+                                  std::optional<std::uint64_t> byteLimit)
 {
-  RawFileReader input(path, stream);
+  RawFileReader input(path, stream, byteLimit);
   while (true) {
     const auto read = input.read();
     if (read.eof) {
@@ -246,40 +305,62 @@ FileDecodeJob::FileDecodeJob(CliOptions options, TraceRunInputDescriptor input, 
 {
 }
 
-void FileDecodeJob::run()
+std::optional<CtfMetadataModel> FileDecodeJob::run()
 {
+  RawDiagnosticSink diagnostics(m_diagnostics, m_input.format() == TraceRunFormat::Formatted, m_input.size());
   const auto& ctraceRunMeta = m_input.metadata();
   const auto routes = decodeRoutes(ctraceRunMeta);
   const auto inputMode = decodeInputMode(m_input);
-  auto outputPlan = planTraceOutputs(outputRequest(m_options), m_input.path(), ctraceRunMeta, m_diagnostics);
+  auto outputPlan = planTraceOutputs(outputRequest(m_options), m_input.path(), ctraceRunMeta, diagnostics);
   if (outputPlan.hasRequestedOutputs() && !outputPlan.hasEnabledOutputs()) {
-    return;
+    return std::nullopt;
   }
-  reportTraceRunMeta(ctraceRunMeta, m_diagnostics);
-  auto outputs = createConfiguredOutputs(outputPlan, m_diagnostics);
-  DecodeConsumers consumers(std::move(outputs), m_diagnostics, itmEnableMasks(ctraceRunMeta));
-  reportTimestampPrescalers(ctraceRunMeta, m_diagnostics);
+  reportRawInput(m_input, diagnostics);
+  reportTraceRunMeta(ctraceRunMeta, diagnostics);
+  auto outputs = createConfiguredOutputs(outputPlan, diagnostics);
+  DecodeConsumers consumers(std::move(outputs.backends), diagnostics, itmEnableMasks(ctraceRunMeta));
+  reportTimestampPrescalers(ctraceRunMeta, diagnostics);
 
   const auto decodeStart = std::chrono::steady_clock::now();
+  const bool formatted = m_input.format() == TraceRunFormat::Formatted;
+  // The capture starts at frame offset zero. Never search for or invent another frame boundary.
+  const auto tail = formatted ? readRawTail(m_input.path(), m_input.stream(), m_input.size()) : TraceRawTail{};
+  const auto byteLimit = formatted ? std::optional<std::uint64_t>{tail.rawOffset} : std::nullopt;
   DecodeResult decode;
   std::optional<TraceDecodeAbort> decodeAbort;
   try {
-    auto pipeline = createDecodePipeline(routes, inputMode, consumers, m_sessionFactory, m_diagnostics);
-    decode = decodeRawInput(m_input.path(), m_input.stream(), *pipeline);
+    auto pipeline = createDecodePipeline(routes, inputMode, consumers, m_sessionFactory, diagnostics);
+    decode = decodeRawInput(m_input.path(), m_input.stream(), *pipeline, byteLimit);
   } catch (const OpenCsdFatalError& error) {
-    decodeAbort = TraceDecodeAbort{error.bytesProcessed(), error.what()};
+    decodeAbort = TraceDecodeAbort{error.bytesProcessed(), error.message()};
     decode.bytesIn = error.bytesProcessed();
-    decode.eventsOut = consumers.eventCount() + 1U; // Includes the final input-wide abort record.
   }
+  if (!tail.bytes.empty()) {
+    consumers.appendRawTailDiagnostic(tail);
+  }
+  decode.eventsOut = consumers.eventCount() + (decodeAbort.has_value() ? 1U : 0U);
   consumers.finishIssues();
   if (decodeAbort.has_value()) {
-    m_diagnostics.report({DiagnosticSink::Severity::Error, traceDecodeAbortMessage(*decodeAbort),
-                          {{"bytesProcessed", std::to_string(decodeAbort->bytesProcessed)}}});
+    DiagnosticSink::Event diagnostic{DiagnosticSink::Severity::Error,
+                                     formatTraceMessage(*decodeAbort, TraceMessageStyle::Compact)};
+    diagnostic.detailedMessage = formatTraceMessage(*decodeAbort, TraceMessageStyle::Detailed);
+    diagnostic.detailedContext.emplace_back("bytesProcessed", std::to_string(decodeAbort->bytesProcessed));
+    diagnostic.rawLocation = RawDiagnosticLocation{};
+    diagnostic.rawLocation->offset = decodeAbort->bytesProcessed;
+    diagnostic.rawLocation->kind = RawDiagnosticLocation::Kind::InputProgress;
+    if (decodeAbort->reason.packet.has_value()) {
+      diagnostic.rawLocation->packetSize = decodeAbort->reason.packet->size;
+    }
+    diagnostics.report(diagnostic);
   }
   const auto decodeEnd = std::chrono::steady_clock::now();
-  m_diagnostics.report({
+  DiagnosticSink::Event summary{
       DiagnosticSink::Severity::Info,
       decodeSummary(decode, decodeEnd - decodeStart),
-  });
+  };
+  summary.visibility = DiagnosticSink::Visibility::Verbose;
+  diagnostics.report(summary);
   consumers.finishOutputs(decodeAbort.has_value() ? &*decodeAbort : nullptr);
+  const auto* metadata = outputs.ctf == nullptr ? nullptr : outputs.ctf->completedMetadata();
+  return metadata == nullptr ? std::nullopt : std::optional<CtfMetadataModel>{*metadata};
 }

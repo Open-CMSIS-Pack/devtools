@@ -449,15 +449,17 @@ void ProjMgrCbuild::SetOutputNode(YAML::Node node, const ContextItem* context) {
     { types.cmse.on, types.cmse.filename, RteConstants::OUTPUT_TYPE_CMSE },
     { types.map.on, types.map.filename, RteConstants::OUTPUT_TYPE_MAP },
   };
+  string outDir = context->directories.outdir;
+  RteFsUtils::NormalizePath(outDir, context->directories.cprj);
   for (const auto& [on, file, type] : outputTypes) {
     if (on) {
       YAML::Node fileNode;
       SetNodeValue(fileNode[YAML_TYPE], type);
-      SetNodeValue(fileNode[YAML_FILE], file);
+      SetNodeValue(fileNode[YAML_FILE], context->cmakeBinaryDir.empty() ? file : FormatPath(file, outDir));
       node.push_back(fileNode);
     }
   }
-  if (!context->imageOnly) {
+  if (!context->imageOnly && context->cmakeBinaryDir.empty()) {
     // add references to compilation database
     for (const auto& file : { "compile_commands.json", "compile_macros_c.h", "compile_macros_cxx.h" }) {
       YAML::Node compdb;
@@ -631,7 +633,7 @@ void ProjMgrCbuild::SetWestNode(YAML::Node node, const ContextItem* context) {
   SetNodeValue(node[YAML_APP_PATH], FormatPath(context->west.app, context->directories.cbuild));
   SetNodeValue(node[YAML_BOARD], context->west.board);
   SetNodeValue(node[YAML_DEVICE], context->west.device);
-  SetDefineNode(node[YAML_WEST_DEFS], context->west.westDefs);
+  SetDefineNode(node[YAML_WEST_DEFS], context->west.resolvedWestDefines);
   SetNodeValue(node[YAML_WEST_OPT], context->west.westOpt);
 }
 
@@ -641,11 +643,23 @@ void ProjMgrCbuild::SetCmakeNode(YAML::Node node, const ContextItem* context) {
   SetNodeValue(node[YAML_GENERATOR], context->cmake.generator);
   SetNodeValue(node[YAML_CONFIGURE], context->cmake.configure);
   SetNodeValue(node[YAML_TARGET], context->cmake.target);
-  for (const auto& image : context->cmake.images) {
+  if (!context->cmake.configurePreset.empty()) {
+    SetNodeValue(node[YAML_PRESET][YAML_CONFIGURE], context->cmake.configurePreset);
+    SetNodeValue(node[YAML_PRESET][YAML_BUILD], context->cmake.buildPreset);
+    SetNodeValue(node[YAML_PRESET][YAML_BINARY_DIR], FormatPath(context->cmakeBinaryDir, context->directories.cbuild));
+  }
+  const auto addImage = [&](const CmakeImage& image) {
     YAML::Node imageNode;
     SetNodeValue(imageNode[YAML_IMAGE], image.image);
     SetNodeValue(imageNode[YAML_TYPE], image.type);
     node[YAML_IMAGES].push_back(imageNode);
+  };
+  for (const auto& image : context->cmake.images) {
+    addImage(image);
+  }
+  if (context->cmake.images.empty() && !context->cmakeBinaryDir.empty() && context->outputTypes.elf.on) {
+    const auto file = fs::path(context->outputTypes.elf.filename).lexically_relative(context->cmakeBinaryDir);
+    addImage({ file.generic_string(), RteConstants::OUTPUT_TYPE_ELF });
   }
 }
 

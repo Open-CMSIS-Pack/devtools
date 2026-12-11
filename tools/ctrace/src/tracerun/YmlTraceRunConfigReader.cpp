@@ -7,6 +7,7 @@
 
 #include "YmlTraceRunConfigReader.h"
 
+#include "DiagnosticMessages.h"
 #include "TraceRunConfig.h"
 #include "yaml-cpp/exceptions.h"
 #include "yaml-cpp/node/node.h"
@@ -22,7 +23,6 @@
 #include <limits>
 #include <optional>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -41,13 +41,7 @@ static std::size_t lineNumber(const Node& node)
 /** @brief Formats a YAML validation error with file and line. */
 static std::string errorMessage(const std::string& path, const Node& node, const std::string& message)
 {
-  std::ostringstream out;
-  out << path;
-  if (lineNumber(node) > 0U) {
-    out << '(' << lineNumber(node) << ')';
-  }
-  out << ": " << message;
-  return out.str();
+  return locatedDiagnosticMessage(path, lineNumber(node), message);
 }
 
 [[noreturn]] static void fail(const std::string& path, const Node& node, const std::string& message)
@@ -95,7 +89,7 @@ static std::optional<std::string> processorNameAttribute(const std::string& path
     return std::nullopt;
   }
   if (!node.IsScalar()) {
-    fail(path, node, "'pname' must be a scalar string");
+    fail(path, node, configFieldMessage("pname", ConfigFieldProblem::ScalarString));
   }
   return TraceRunSchema::normalizedProcessorName(std::optional<std::string>(node.Scalar()));
 }
@@ -121,13 +115,13 @@ static std::uint64_t unsignedValue(const std::string& path, const Node& element,
     digits.remove_prefix(2);
   }
   if (digits.empty()) {
-    fail(path, element, "'" + std::string(name) + "' must be an unsigned integer");
+    fail(path, element, configFieldMessage(name, ConfigFieldProblem::Unsigned));
   }
 
   std::uint64_t parsed = 0;
   const auto result = std::from_chars(digits.data(), digits.data() + digits.size(), parsed, base);
   if (result.ec != std::errc{} || result.ptr != digits.data() + digits.size() || parsed > maximum) {
-    fail(path, element, "'" + std::string(name) + "' must be an unsigned integer in range");
+    fail(path, element, configFieldMessage(name, ConfigFieldProblem::UnsignedRange));
   }
   return parsed;
 }
@@ -167,7 +161,7 @@ static std::optional<std::uint64_t> deferredReferenceUnsignedAttribute(const std
     return std::nullopt;
   }
   if (!node.IsScalar()) {
-    error = "'" + std::string(name) + "' must be a scalar unsigned integer";
+    error = configFieldMessage(name, ConfigFieldProblem::ScalarUnsigned);
     return std::nullopt;
   }
   try {
@@ -187,23 +181,23 @@ static std::optional<std::string> deferredReferenceStringAttribute(const Node& e
     return std::nullopt;
   }
   if (!node.IsScalar()) {
-    error = "'" + std::string(name) + "' must be a scalar string";
+    error = configFieldMessage(name, ConfigFieldProblem::ScalarString);
     return std::nullopt;
   }
   return node.Scalar();
 }
 
-// ctrace-ref identifies the originating ctrace.yml node. The data index links
+// ref identifies the originating ctrace.yml node. The data index links
 // a generated DWT route to its copied ctrace-setup.data metadata.
 /** @brief Extracts a DWT data setup index from a ctrace reference path. */
-static std::optional<std::size_t> dwtDataIndex(const std::string_view& ctraceRef)
+static std::optional<std::size_t> dwtDataIndex(const std::string_view& ref)
 {
   constexpr std::string_view marker = "data#";
-  const auto markerPosition = ctraceRef.rfind(marker);
-  if (markerPosition == std::string_view::npos || (markerPosition != 0U && ctraceRef[markerPosition - 1U] != '/')) {
+  const auto markerPosition = ref.rfind(marker);
+  if (markerPosition == std::string_view::npos || (markerPosition != 0U && ref[markerPosition - 1U] != '/')) {
     return std::nullopt;
   }
-  const auto value = ctraceRef.substr(markerPosition + marker.size());
+  const auto value = ref.substr(markerPosition + marker.size());
   if (value.empty()) {
     return std::nullopt;
   }
@@ -222,11 +216,11 @@ static std::optional<std::string> dataReferenceProcessorName(const TraceRunRefer
   if (explicitName.has_value() || !reference.dataSetupIndex.has_value()) {
     return explicitName;
   }
-  const auto separator = reference.ctraceRef.find('/');
-  if (separator == 0U || separator == std::string::npos || separator != reference.ctraceRef.rfind('/')) {
+  const auto separator = reference.ref.find('/');
+  if (separator == 0U || separator == std::string::npos || separator != reference.ref.rfind('/')) {
     return std::nullopt;
   }
-  return reference.ctraceRef.substr(0U, separator);
+  return reference.ref.substr(0U, separator);
 }
 
 /** @brief Collects data setup indices consumed by matching references. */
@@ -253,7 +247,7 @@ static std::set<std::size_t> referencedDataSetupIndices(const std::vector<TraceR
 static void requireSequence(const std::string& path, const Node& element, const std::string_view& name)
 {
   if (!element.IsSequence()) {
-    fail(path, element, "'" + std::string(name) + "' must be an array");
+    fail(path, element, configFieldMessage(name, ConfigFieldProblem::Array));
   }
 }
 
@@ -261,15 +255,15 @@ static void requireSequence(const std::string& path, const Node& element, const 
 static Node traceRunRoot(const std::string& path, const Node& document)
 {
   if (!document.IsMap()) {
-    fail(path, document, "expected a YAML map containing 'ctrace-run'");
+    fail(path, document, formatMessage(MessageId::YamlRootMapRequired));
   }
 
   const auto root = childNode(document, "ctrace-run");
   if (!root) {
-    fail(path, document, "missing top-level 'ctrace-run' node");
+    fail(path, document, formatMessage(MessageId::YamlRootMissing));
   }
   if (!root.IsMap()) {
-    fail(path, root, "top-level 'ctrace-run' node must be a map");
+    fail(path, root, formatMessage(MessageId::YamlRootMapInvalid));
   }
   return root;
 }
@@ -282,7 +276,7 @@ static std::optional<TraceRunFormat> parseTraceFormat(const std::string& path, c
     return std::nullopt;
   }
   if (!node.IsScalar()) {
-    fail(path, node, "'trace-format' must be a scalar value");
+    fail(path, node, configFieldMessage("trace-format", ConfigFieldProblem::Scalar));
   }
   if (node.Scalar() == "unformatted") {
     return TraceRunFormat::Unformatted;
@@ -290,35 +284,35 @@ static std::optional<TraceRunFormat> parseTraceFormat(const std::string& path, c
   if (node.Scalar() == "formatted") {
     return TraceRunFormat::Formatted;
   }
-  fail(path, node, "'trace-format' must be 'unformatted' or 'formatted'");
+  fail(path, node, formatMessage(MessageId::TraceFormatInvalid));
 }
 
-/** @brief Parses scalar or sequence source identifiers from one reference. */
-static std::vector<std::uint32_t> parseSources(const std::string& path, const Node& reference)
+/** @brief Parses scalar or sequence ITM channel or DWT comparator indices from one reference. */
+static std::vector<std::uint32_t> parseIndices(const std::string& path, const Node& reference)
 {
-  const auto sourceNode = childNode(reference, "source");
-  if (!sourceNode || sourceNode.IsNull()) {
+  const auto indexNode = childNode(reference, "index");
+  if (!indexNode || indexNode.IsNull()) {
     return {};
   }
-  if (sourceNode.IsScalar()) {
+  if (indexNode.IsScalar()) {
     return {static_cast<std::uint32_t>(
-        unsignedValue(path, sourceNode, "source", sourceNode.Scalar(), std::numeric_limits<std::uint32_t>::max()))};
+        unsignedValue(path, indexNode, "index", indexNode.Scalar(), std::numeric_limits<std::uint32_t>::max()))};
   }
 
-  requireSequence(path, sourceNode, "source");
-  std::vector<std::uint32_t> sources;
-  for (const auto& item : sourceNode) {
+  requireSequence(path, indexNode, "index");
+  std::vector<std::uint32_t> indices;
+  for (const auto& item : indexNode) {
     if (item.IsNull()) {
       continue;
     }
     if (!item.IsScalar() || item.Scalar().empty()) {
-      fail(path, item, "each 'source' entry must be an unsigned integer");
+      fail(path, item, configFieldMessage("index", ConfigFieldProblem::UnsignedEntry));
     }
-    const auto source = static_cast<std::uint32_t>(
-        unsignedValue(path, item, "source", item.Scalar(), std::numeric_limits<std::uint32_t>::max()));
-    sources.push_back(source);
+    const auto index = static_cast<std::uint32_t>(
+        unsignedValue(path, item, "index", item.Scalar(), std::numeric_limits<std::uint32_t>::max()));
+    indices.push_back(index);
   }
-  return sources;
+  return indices;
 }
 
 /** @brief Stores diagnostics copied from one parsed trace reference. */
@@ -340,7 +334,7 @@ static ReferenceDiagnostics parseReferenceDiagnostics(const std::string& path, c
       return std::vector<std::string>{node.Scalar()};
     }
     if (!node.IsSequence()) {
-      fail(path, node, "'" + std::string(name) + "' must be a string or list of strings");
+      fail(path, node, configFieldMessage(name, ConfigFieldProblem::StringOrList));
     }
     std::vector<std::string> result;
     for (const auto& item : node) {
@@ -348,7 +342,7 @@ static ReferenceDiagnostics parseReferenceDiagnostics(const std::string& path, c
         continue;
       }
       if (!item.IsScalar()) {
-        fail(path, item, "each '" + std::string(name) + "' entry must be a string");
+        fail(path, item, configFieldMessage(name, ConfigFieldProblem::StringEntry));
       }
       result.push_back(item.Scalar());
     }
@@ -368,13 +362,13 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
     return std::nullopt;
   }
   if (!element.IsMap()) {
-    fail(path, element, "each 'ctrace-refs' entry must be a map");
+    fail(path, element, configFieldMessage("ctrace-refs", ConfigFieldProblem::MapEntry));
   }
 
   const auto requiredScalar = [&](const std::string_view& name) {
     const auto node = childNode(element, name);
     if (!node || !node.IsScalar() || node.Scalar().empty()) {
-      fail(path, node ? node : element, "missing required '" + std::string(name) + "' scalar in ctrace-ref entry");
+      fail(path, node ? node : element, configFieldMessage(name, ConfigFieldProblem::RequiredReferenceScalar));
     }
     return node.Scalar();
   };
@@ -384,10 +378,10 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
   if (!TraceRunSchema::consumesReferenceMetadata(reference.type)) {
     return std::nullopt;
   }
-  reference.ctraceRef = requiredScalar("ctrace-ref");
+  reference.ref = requiredScalar("ref");
   reference.line = lineNumber(element);
   if (reference.type == "dwt") {
-    reference.dataSetupIndex = dwtDataIndex(reference.ctraceRef);
+    reference.dataSetupIndex = dwtDataIndex(reference.ref);
   }
 
   const auto diagnostics = parseReferenceDiagnostics(path, element);
@@ -397,7 +391,7 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
 
   const auto parseStream = [&]() -> std::optional<std::uint32_t> {
     if (childContainer(element, "stream")) {
-      fail(path, element, "'stream' must be a scalar unsigned integer");
+      fail(path, element, configFieldMessage("stream", ConfigFieldProblem::ScalarUnsigned));
     }
     const auto stream = optionalUnsignedAttribute(path, element, "stream", std::numeric_limits<std::uint32_t>::max());
     if (!stream.has_value()) {
@@ -410,12 +404,15 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
   reference.stream = parseStream();
   if (TraceRunSchema::supportsSource(reference.type)) {
     try {
-      reference.sources = parseSources(path, element);
+      reference.indices = parseIndices(path, element);
     } catch (const std::runtime_error&) {
       if (diagnostics.error.empty()) {
         throw;
       }
     }
+  }
+  if (!TraceRunSchema::isUsableReference(reference)) {
+    return reference;
   }
   if (reference.type == "dwt") {
     reference.address = deferredReferenceUnsignedAttribute(
@@ -433,7 +430,7 @@ static std::vector<TraceRunReference> parseReferences(const std::string& path, c
 {
   const auto referencesNode = childNode(root, "ctrace-refs");
   if (!referencesNode) {
-    fail(path, root, "missing required 'ctrace-refs' array");
+    fail(path, root, formatMessage(MessageId::ReferenceArrayMissing));
   }
   requireSequence(path, referencesNode, "ctrace-refs");
 
@@ -458,14 +455,14 @@ static std::optional<TraceRunTimestampSetup> parseTimestampSetup(const std::stri
     TraceRunTimestampSetup timestamps;
     timestamps.line = lineNumber(timestampsNode);
     if (timestampsNode.IsScalar() && !timestampsNode.Scalar().empty()) {
-      timestamps.clockError = "'timestamps' must be empty or a map";
+      timestamps.clockError = formatMessage(MessageId::TimestampsMapRequired);
     }
     return timestamps;
   }
   if (!timestampsNode.IsMap()) {
     TraceRunTimestampSetup timestamps;
     timestamps.line = lineNumber(timestampsNode);
-    timestamps.clockError = "'timestamps' must be empty or a map";
+    timestamps.clockError = formatMessage(MessageId::TimestampsMapRequired);
     return timestamps;
   }
 
@@ -473,18 +470,22 @@ static std::optional<TraceRunTimestampSetup> parseTimestampSetup(const std::stri
   timestamps.line = lineNumber(timestampsNode);
   const auto clock = childNode(timestampsNode, "clock");
   if (clock && !clock.IsScalar() && !clock.IsNull()) {
-    timestamps.clockError = "'timestamps.clock' must be a scalar unsigned integer";
+    timestamps.clockError = configFieldMessage("timestamps.clock", ConfigFieldProblem::ScalarUnsigned);
   } else {
     timestamps.clockHz = deferredUnsignedAttribute(path, timestampsNode, "clock",
                                                    std::numeric_limits<std::uint64_t>::max(), timestamps.clockError);
   }
   if (childContainer(timestampsNode, "itm-prescaler")) {
-    fail(path, timestampsNode, "'timestamps.itm-prescaler' must be a scalar unsigned integer");
-  }
-  const auto prescaler =
-      optionalUnsignedAttribute(path, timestampsNode, "itm-prescaler", std::numeric_limits<std::uint32_t>::max());
-  if (prescaler.has_value()) {
-    timestamps.timestampPrescaler = static_cast<std::uint32_t>(*prescaler);
+    timestamps.prescalerError =
+        errorMessage(path, timestampsNode,
+                     configFieldMessage("timestamps.itm-prescaler", ConfigFieldProblem::ScalarUnsigned));
+  } else {
+    const auto prescaler = deferredUnsignedAttribute(path, timestampsNode, "itm-prescaler",
+                                                     std::numeric_limits<std::uint32_t>::max(),
+                                                     timestamps.prescalerError);
+    if (prescaler.has_value()) {
+      timestamps.timestampPrescaler = static_cast<std::uint32_t>(*prescaler);
+    }
   }
   return timestamps;
 }
@@ -498,7 +499,7 @@ static std::optional<TraceRunItmSetup> parseItmSetup(const std::string& path, co
   }
   if (!itmNode.IsMap()) {
     TraceRunItmSetup setup;
-    setup.enableError = errorMessage(path, itmNode, "'itm' must be a map containing 'enable'");
+    setup.enableError = errorMessage(path, itmNode, formatMessage(MessageId::ItmEnableMapRequired));
     return setup;
   }
   const auto enableNode = childNode(itmNode, "enable");
@@ -507,7 +508,8 @@ static std::optional<TraceRunItmSetup> parseItmSetup(const std::string& path, co
   }
   if (!enableNode.IsScalar() || enableNode.Scalar().empty()) {
     TraceRunItmSetup setup;
-    setup.enableError = errorMessage(path, enableNode, "'itm.enable' must be a scalar unsigned integer");
+    setup.enableError =
+        errorMessage(path, enableNode, configFieldMessage("itm.enable", ConfigFieldProblem::ScalarUnsigned));
     return setup;
   }
   TraceRunItmSetup setup;
@@ -530,7 +532,7 @@ static std::vector<TraceRunDataSetup> parseReferencedDataSetups(const std::strin
     return {};
   }
   if (!dataNode.IsSequence()) {
-    dataError = "'data' must be an array";
+    dataError = configFieldMessage("data", ConfigFieldProblem::Array);
     return {};
   }
 
@@ -552,13 +554,13 @@ static std::vector<TraceRunDataSetup> parseReferencedDataSetups(const std::strin
     }
     foundReferencedEntry = true;
     if (!item.IsMap()) {
-      data.sizeError = "each 'data' entry must be a map";
+      data.sizeError = configFieldMessage("data", ConfigFieldProblem::MapEntry);
       dataSetups.push_back(std::move(data));
       continue;
     }
     const auto size = childNode(item, "size");
     if (size && !size.IsScalar() && !size.IsNull()) {
-      data.sizeError = "'data.size' must be a scalar unsigned integer";
+      data.sizeError = configFieldMessage("data.size", ConfigFieldProblem::ScalarUnsigned);
     } else if (size && !size.IsNull()) {
       data.size =
           deferredUnsignedAttribute(path, item, "size", std::numeric_limits<std::uint64_t>::max(), data.sizeError);
@@ -633,7 +635,7 @@ static bool hasRelevantSetupContent(const Node& element, const std::vector<Trace
   };
   return std::any_of(featurePaths.begin(), featurePaths.end(), [&](const std::string& featurePath) {
     return std::any_of(references.begin(), references.end(), [&](const TraceRunReference& reference) {
-      return TraceRunSchema::consumesReferenceMetadata(reference.type) && matches(featurePath, reference.ctraceRef);
+      return TraceRunSchema::consumesReferenceMetadata(reference.type) && matches(featurePath, reference.ref);
     });
   });
 }
@@ -672,7 +674,7 @@ static std::vector<TraceRunSetup> parseSetups(const std::string& path, const Nod
       continue;
     }
     if (!item.IsMap()) {
-      fail(path, item, "each 'ctrace-setup' entry must be a map");
+      fail(path, item, configFieldMessage("ctrace-setup", ConfigFieldProblem::MapEntry));
     }
     // The copied ctrace.yml setup semantics define the presence of
     // 'disable' itself as sufficient to ignore the complete list entry.
@@ -700,28 +702,20 @@ static std::vector<TraceRunSetup> parseSetups(const std::string& path, const Nod
 TraceRunConfig YmlTraceRunConfigReader::read(const std::string& path) const
 {
   if (path.empty()) {
-    throw std::runtime_error("trace-run configuration path is empty");
+    throw std::runtime_error(formatMessage(MessageId::TraceConfigurationPathEmpty));
   }
 
   std::vector<Node> documents;
   try {
     documents = YAML::LoadAllFromFile(path);
   } catch (const YAML::Exception& error) {
-    std::ostringstream message;
-    message << "failed to parse trace-run configuration: " << path;
-    if (error.mark.line >= 0) {
-      message << '(' << (error.mark.line + 1);
-      if (error.mark.column >= 0) {
-        message << ',' << (error.mark.column + 1);
-      }
-      message << ')';
-    }
-    message << ": " << error.msg;
-    throw std::runtime_error(message.str());
+    const auto line = error.mark.line >= 0 ? std::optional<std::size_t>(error.mark.line + 1) : std::nullopt;
+    const auto column = error.mark.column >= 0 ? std::optional<std::size_t>(error.mark.column + 1) : std::nullopt;
+    throw std::runtime_error(yamlParseMessage(path, line, column, error.msg));
   }
   if (documents.size() != 1U) {
     const auto location = documents.size() > 1U ? documents[1] : Node(YAML::NodeType::Undefined);
-    fail(path, location, "expected exactly one YAML document");
+    fail(path, location, formatMessage(MessageId::YamlDocumentCount));
   }
 
   const auto root = traceRunRoot(path, documents.front());

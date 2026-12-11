@@ -118,7 +118,10 @@ bool ProjMgrMlops::SetMlopsRunType(MlopsRunType& run, const string& targetType, 
   for (auto context : contexts) {
     if (context.outputTypes.elf.on) {
       MlopsOutputType output;
-      output.file = context.directories.cprj + '/' + context.directories.outdir + '/' + context.outputTypes.elf.filename;
+      output.file = context.outputTypes.elf.filename;
+      if (context.cmakeBinaryDir.empty()) {
+        output.file = context.directories.cprj + '/' + context.directories.outdir + '/' + output.file;
+      }
       output.type = RteConstants::OUTPUT_TYPE_ELF;
       run.output.push_back(output);
     }
@@ -138,6 +141,29 @@ bool ProjMgrMlops::SetMlopsRunType(MlopsRunType& run, const string& targetType, 
             run.output.push_back(output);
           }
         }
+      }
+    }
+  }
+  return true;
+}
+
+bool ProjMgrMlops::CollectContexts(const CsolutionItem& csolution, vector<string>& contexts) const {
+  if (!csolution.mlops.enabled) {
+    return true;
+  }
+  map<string, ContextItem>* availableContexts = nullptr;
+  m_worker->GetContexts(availableContexts);
+  for (const bool simulator : { false, true }) {
+    string targetType;
+    TargetSetItem targetSet;
+    if (!ResolveTargetSet(csolution, simulator ? csolution.mlops.simulator : csolution.mlops.hardware,
+      simulator, targetType, targetSet)) {
+      return false;
+    }
+    for (const auto& image : targetSet.images) {
+      const string contextName = (image.context.empty() ? csolution.name : image.context) + "+" + targetType;
+      if (availableContexts->find(contextName) != availableContexts->end()) {
+        CollectionUtils::PushBackUniquely(contexts, contextName);
       }
     }
   }

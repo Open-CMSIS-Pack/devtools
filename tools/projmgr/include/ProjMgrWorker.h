@@ -310,10 +310,10 @@ struct GdbServerItem {
 };
 
 /**
- * @brief telnet port item extends TelnetItem containing
+ * @brief stdio port item extends StdioItem containing
    resolved port number
 */
-struct TelnetOptionsItem : TelnetItem {
+struct StdioOptionsItem : StdioItem {
   unsigned long long ullPort;
 };
 
@@ -390,7 +390,7 @@ struct TemplateItem {
  *        device settings
  *        start pname
  *        list of gdbserver items
- *        list of telnet options items
+ *        list of stdio options items
  *        custom options
 */
 struct DebuggerType {
@@ -402,7 +402,9 @@ struct DebuggerType {
   std::map<std::string, std::string> deviceSettings;
   std::string startPname;
   std::vector<GdbServerItem> gdbserver;
-  std::map<std::string, TelnetOptionsItem> telnet;
+  std::map<std::string, StdioOptionsItem> stdio;
+  std::vector<RttItem> rtt;
+  std::vector<TraceItem> trace;
   SystemViewItem systemView;
   CustomItem custom;
 };
@@ -586,12 +588,22 @@ struct ContextItem {
   WestDesc west;
   bool westOn = false;
   CmakeDesc cmake;
+  std::string cmakeBinaryDir;
   bool cmakeOn = false;
   std::vector<VariablesConfiguration> variablesConfigurations;
   std::set<RteComponentInstance*> unresolvedComponents;
   StrMap availablePackVersions;
   StrMap absPathSequences;
   StrVec lockedPacks;
+};
+
+/**
+ * @brief CMake preset metadata used to locate build outputs.
+*/
+struct ResolvedCmakePresets {
+  enum class Generator { Unknown, SingleConfig, MultiConfig };
+  std::string binaryDir;
+  Generator generator;
 };
 
 /**
@@ -961,6 +973,18 @@ public:
   std::vector<std::string> GetSelectedContexts() const;
 
   /**
+   * @brief update pack-relevant contexts from selected contexts and MLOps contexts
+   * @return true if executed successfully, false if context collection failed and the list was cleared
+  */
+  bool UpdatePackContexts();
+
+  /**
+   * @brief get the list of pack-relevant contexts
+   * @return const reference to the list of pack-relevant context names
+  */
+  const std::vector<std::string>& GetPackContexts() const;
+
+  /**
    * @brief get the active target in the format <target-type>[@<target-set>]
    * @return active target
   */
@@ -1213,6 +1237,26 @@ public:
     bool genDep = true, std::string outDir = std::string(), bool withHeadingDot = false, bool solutionLevel = false);
 
   /**
+   * @brief get the next access sequence and report malformed or unsupported sequences
+   * @param context current context used for error reporting
+   * @param input string to scan after static variable expansion
+   * @param offset starting position; updated past the sequence or to string::npos if none remains
+   * @param sequence extracted access sequence without dollar delimiters
+   * @param allowDynamic accept supported dynamic sequences when true; reject any remaining sequence otherwise
+   * @return true if no sequence remains or the sequence is supported, otherwise false
+  */
+  bool GetAndValidateAccessSequence(const ContextItem& context, const std::string& input, size_t& offset,
+    std::string& sequence, bool allowDynamic);
+
+  /**
+   * @brief report any malformed or unexpanded access sequence without returning scan state
+   * @param context current context used for error reporting
+   * @param input string to scan after static variable expansion
+   * @return true if no access sequence remains, otherwise false
+  */
+  bool GetAndValidateAccessSequence(const ContextItem& context, const std::string& input);
+
+  /**
    * @brief parse and load context layers
    * @param context item
    * @return true if there is no error
@@ -1243,6 +1287,7 @@ public:
     m_processedContexts.clear();
     m_contextErrMap.clear();
     m_selectedContexts.clear();
+    m_packRelevantContexts.clear();
     m_outputDir.clear();
     m_selectedToolchain.clear();
     m_rootDir.clear();
@@ -1276,6 +1321,7 @@ protected:
   std::map<std::string, ContextItem> m_contexts;
   std::map<std::string, std::set<std::string>> m_contextErrMap;
   std::vector<std::string> m_selectedContexts;
+  std::vector<std::string> m_packRelevantContexts;
   std::vector<ContextItem*> m_processedContexts;
   std::string m_outputDir;
   std::string m_packRoot;
@@ -1416,6 +1462,7 @@ protected:
   void FormatResolvedPackIds();
   void RetrieveToolchainConfigFiles();
   bool PushImageOnlyTargetType(const std::string& targetType, const std::vector<ImageItem>& images, StrVec& imageOnlyTargetTypes);
+  static ResolvedCmakePresets ResolveCmakePresets(const ContextItem& context);
 
 };
 

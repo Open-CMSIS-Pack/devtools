@@ -7,7 +7,8 @@
 
 #include "TraceRunDiscovery.h"
 
-#include "CoreSightFormatter.h"
+#include "DiagnosticMessages.h"
+#include "TraceInputChannel.h"
 
 #include <algorithm>
 #include <cctype>
@@ -24,11 +25,12 @@
 constexpr std::string_view ConfigSuffix = ".ctrace-run.yml";
 
 TraceRunInputDescriptor::TraceRunInputDescriptor(std::filesystem::path path, TraceRunFormat format,
-                                                 CtraceRunMeta metadata, std::ifstream stream)
+                                                 CtraceRunMeta metadata, std::ifstream stream, std::uint64_t size)
   : m_path(std::move(path)),
     m_format(format),
     m_metadata(std::move(metadata)),
-    m_stream(std::move(stream))
+    m_stream(std::move(stream)),
+    m_size(size)
 {
 }
 
@@ -40,6 +42,11 @@ const std::filesystem::path& TraceRunInputDescriptor::path() const noexcept
 TraceRunFormat TraceRunInputDescriptor::format() const noexcept
 {
   return m_format;
+}
+
+std::uint64_t TraceRunInputDescriptor::size() const noexcept
+{
+  return m_size;
 }
 
 const CtraceRunMeta& TraceRunInputDescriptor::metadata() const noexcept
@@ -56,39 +63,6 @@ std::istream& TraceRunInputDescriptor::stream() noexcept
 static bool endsWith(const std::string_view& value, const std::string_view& suffix)
 {
   return value.size() >= suffix.size() && value.substr(value.size() - suffix.size()) == suffix;
-}
-
-/** @brief Tests whether a byte belongs to the CMSIS RestrictedString character set. */
-static bool isRestrictedStringCharacter(const char character)
-{
-  return (character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z') ||
-         (character >= '0' && character <= '9') || character == '_' || character == '-';
-}
-
-/** @brief Tests whether a channel names one specification-defined Trace Buffer. */
-static bool isTraceBufferChannel(const std::string_view& value)
-{
-  constexpr std::string_view namedPrefix = "TB_";
-  if (value == "TB") {
-    return true;
-  }
-  if (value.size() <= namedPrefix.size() || value.substr(0U, namedPrefix.size()) != namedPrefix) {
-    return false;
-  }
-  const auto name = value.substr(namedPrefix.size());
-  return std::all_of(name.begin(), name.end(), isRestrictedStringCharacter);
-}
-
-/** @brief Tests whether a file extension names a recognized trace channel. */
-static bool isTraceChannel(const std::string_view& value)
-{
-  return value == "SWO" || value == "ER" || isTraceBufferChannel(value);
-}
-
-/** @brief Tests input eligibility independently of an optional byte-format override. */
-static bool isEligibleTraceChannel(const std::string_view& value)
-{
-  return value == "SWO" || isTraceBufferChannel(value);
 }
 
 /** @brief Tests whether a solution-set name is reserved by Windows. */
@@ -128,7 +102,7 @@ static bool isSafeSolutionSetName(const std::string_view& value)
 static void requireReadableConfigFile(const std::filesystem::path& path)
 {
   if (!std::filesystem::is_regular_file(path)) {
-    throw std::runtime_error("trace-run configuration not found: " + path.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::TraceConfigMissing, path.string()));
   }
 }
 
@@ -136,12 +110,12 @@ std::vector<std::filesystem::path> TraceRunDiscovery::selectConfigFiles(const st
                                                                         const std::optional<std::string>& target)
 {
   if (!std::filesystem::is_directory(traceDir)) {
-    throw std::runtime_error("trace directory not found: " + traceDir.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::TraceDirectoryMissing, traceDir.string()));
   }
 
   if (target.has_value()) {
     if (!isSafeSolutionSetName(*target)) {
-      throw std::runtime_error("--target must be a solution-set name, got " + *target);
+      throw std::runtime_error(targetArgumentMessage(*target));
     }
     auto path = traceDir / (*target + std::string(ConfigSuffix));
     requireReadableConfigFile(path);
@@ -160,8 +134,7 @@ std::vector<std::filesystem::path> TraceRunDiscovery::selectConfigFiles(const st
   }
   std::sort(configs.begin(), configs.end());
   if (configs.empty()) {
-    throw std::runtime_error("no *" + std::string(ConfigSuffix) +
-                             " files found in trace directory: " + traceDir.string());
+    throw std::runtime_error(configurationFilesMissingMessage(ConfigSuffix, traceDir.string()));
   }
   return configs;
 }
@@ -171,7 +144,7 @@ std::string TraceRunDiscovery::solutionSetName(const std::filesystem::path& conf
   const auto filename = configFile.filename().string();
   const auto suffix = std::string_view(ConfigSuffix);
   if (!endsWith(filename, suffix) || filename.size() == suffix.size()) {
-    throw std::runtime_error("expected <solution-set>" + std::string(ConfigSuffix) + ", got " + configFile.string());
+    throw std::runtime_error(configurationFilenameMessage(ConfigSuffix, configFile.string()));
   }
   return filename.substr(0, filename.size() - suffix.size());
 }
@@ -194,7 +167,7 @@ std::vector<TraceRunRawInput> TraceRunDiscovery::rawInputs(const std::filesystem
       continue;
     }
     const auto channel = filename.substr(prefix.size(), channelSize);
-    if (!isTraceChannel(channel)) {
+    if (channel != "ER" && !isSupportedTraceChannel(channel)) {
       continue;
     }
     inputs.push_back({entry.path(), channel});
@@ -204,42 +177,41 @@ std::vector<TraceRunRawInput> TraceRunDiscovery::rawInputs(const std::filesystem
   return inputs;
 }
 
-TraceRunInputDescriptor TraceRunDiscovery::resolveInput(TraceRunConfig config,
-                                                        const SkippedTraceRunInputSink& skippedInputSink)
+std::vector<TraceRunRawInput> TraceRunDiscovery::selectInputs(const std::filesystem::path& configFile,
+                                                             const std::vector<std::string>& channels,
+                                                             const SkippedTraceRunInputSink& skippedInputSink)
 {
-  if (config.path.empty()) {
-    throw std::runtime_error("trace-run configuration has no source path");
+  if (configFile.empty()) {
+    throw std::runtime_error(formatMessage(MessageId::TraceConfigurationSourcePathMissing));
   }
-  const std::filesystem::path configFile(config.path);
   const auto rawInputs = TraceRunDiscovery::rawInputs(configFile);
-  std::vector<const TraceRunRawInput*> eligible;
+  std::vector<TraceRunRawInput> eligible;
   for (const auto& rawInput : rawInputs) {
-    if (isEligibleTraceChannel(rawInput.channel)) {
-      eligible.push_back(&rawInput);
+    if (!channels.empty() && std::find(channels.begin(), channels.end(), rawInput.channel) == channels.end()) {
+      continue;
+    }
+    if (isSupportedTraceChannel(rawInput.channel)) {
+      eligible.push_back(rawInput);
     } else if (skippedInputSink) {
       skippedInputSink(rawInput);
     }
   }
 
   const auto solutionSet = solutionSetName(configFile);
-  if (eligible.empty()) {
-    throw std::runtime_error("no eligible raw trace input found for solution-set " + solutionSet);
+  if (eligible.empty() && channels.empty()) {
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputMissing, solutionSet));
   }
-  if (eligible.size() > 1U) {
-    std::string message = "multiple eligible raw trace inputs found for solution-set " + solutionSet + ":";
-    for (const auto* rawInput : eligible) {
-      message += " " + rawInput->path.string();
-    }
-    throw std::runtime_error(message);
-  }
+  return eligible;
+}
 
-  const auto& selected = *eligible.front();
+TraceRunInputDescriptor TraceRunDiscovery::resolveInput(TraceRunConfig config, const TraceRunRawInput& selected)
+{
   if (!std::filesystem::is_regular_file(selected.path)) {
-    throw std::runtime_error("raw trace input is not a regular file: " + selected.path.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputNotRegular, selected.path.string()));
   }
   std::ifstream readable(selected.path, std::ios::binary | std::ios::ate);
   if (!readable.is_open()) {
-    throw std::runtime_error("raw trace input is not readable: " + selected.path.string());
+    throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::RawInputUnreadable, selected.path.string()));
   }
 
   const auto format = config.traceFormat.value_or(isTraceBufferChannel(selected.channel) ? TraceRunFormat::Formatted
@@ -247,15 +219,9 @@ TraceRunInputDescriptor TraceRunDiscovery::resolveInput(TraceRunConfig config,
   readable.exceptions(std::ios::badbit | std::ios::failbit);
   const auto endPosition = readable.tellg();
   const auto fileSize = static_cast<std::uintmax_t>(static_cast<std::streamoff>(endPosition));
-  if (format == TraceRunFormat::Formatted && fileSize % CoreSightFormatter::kMemoryAlignedFrameSize != 0U) {
-    throw std::runtime_error("formatted raw trace input size must be a multiple of " +
-                             std::to_string(CoreSightFormatter::kMemoryAlignedFrameSize) +
-                             " bytes: " + selected.path.string() + " (size=" + std::to_string(fileSize) + ")");
-  }
-
   readable.seekg(0U, std::ios::beg);
   readable.exceptions(std::ios::goodbit);
 
   config.traceFormat = format;
-  return TraceRunInputDescriptor(selected.path, format, CtraceRunMeta::fromConfig(config), std::move(readable));
+  return TraceRunInputDescriptor(selected.path, format, CtraceRunMeta::fromConfig(config), std::move(readable), fileSize);
 }

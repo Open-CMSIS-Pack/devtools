@@ -20,6 +20,7 @@
 #include "TraceDirectoryJob.h"
 #include "TraceRunConfig.h"
 #include "TraceRunConfigReader.h"
+#include "YmlTraceRunConfigReader.h"
 #include "opencsd/ocsd_if_types.h"
 #include <algorithm>
 #include <filesystem>
@@ -67,7 +68,9 @@ static TraceRunInputDescriptor testInput(const std::filesystem::path& path, Trac
   const auto solutionSet = filename.substr(0U, channelSeparator);
   const auto configFile = path.parent_path() / (solutionSet + ".ctrace-run.yml");
   config.path = configFile.string();
-  return TraceRunDiscovery::resolveInput(std::move(config));
+  const auto channel = filename.substr(channelSeparator + 1U,
+                                       filename.size() - channelSeparator - rawSuffix.size() - 1U);
+  return TraceRunDiscovery::resolveInput(std::move(config), {path, channel});
 }
 
 /** @brief Supplies deterministic trace-run configurations to directory-job tests. */
@@ -151,9 +154,9 @@ TEST(CtraceUnitTests, testTraceDirectoryTargetAndOutputNames)
       << "TraceDirectoryJob reader path mismatch";
   ASSERT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.SWO.csv"))
       << "TraceDirectoryJob CSV output name mismatch";
-  ASSERT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.ctf" / "metadata"))
+  ASSERT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.SWO.ctf" / "metadata"))
       << "TraceDirectoryJob CTF output name mismatch";
-  ASSERT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.SWO.traceanalysis.xml"))
+  ASSERT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.traceanalysis.xml"))
       << "TraceDirectoryJob XML output name mismatch";
   ASSERT_TRUE(!std::filesystem::exists(traceDir / "Beta.SWO.csv"))
       << "TraceDirectoryJob should not process unselected target";
@@ -161,6 +164,162 @@ TEST(CtraceUnitTests, testTraceDirectoryTargetAndOutputNames)
   EXPECT_TRUE(diagnostics.containsContext("channel", "ER"));
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Beta.TB_MTB.csv"));
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Alpha.ER.csv"));
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryChannelSelectionProcessesDisjointTargetsAndPreservesExcludedOutputs)
+{
+  const TemporaryTestPath temporaryPath("ctrace-directory-channel-selection-test");
+  const auto& traceDir = temporaryPath.path();
+  writeTraceInputs(traceDir, {"Alpha"});
+  writeTestFile(traceDir / "Beta.ctrace-run.yml", "ctrace-run:\n");
+  writeTestFile(traceDir / "Beta.TB.raw");
+  writeTestFile(traceDir / "Other.ctrace-run.yml", "unselected config");
+  writeTestFile(traceDir / "Other.TB_MTB.raw", "unselected raw");
+  writeTestFile(traceDir / "Other.traceanalysis.xml", "unselected XML");
+  std::filesystem::create_directory(traceDir / "Alpha.TB_MTB.raw");
+  writeTestFile(traceDir / "Alpha.TB_MTB.csv", "unselected CSV");
+  writeTestFile(traceDir / "Alpha.TB_MTB.ctf" / "sentinel", "unselected CTF");
+  writeTestFile(traceDir / "Alpha.ER.raw", "unsupported");
+
+  auto config = defaultTraceRunConfig();
+  config.traceFormat = TraceRunFormat::Unformatted;
+  CliOptions options;
+  options.traceDir = traceDir.string();
+  options.channels = {"TB", "SWO", "SWO"};
+  options.outputFormat = OutputFormat::All;
+  CollectingDiagnosticSink diagnostics;
+  TestTraceRunConfigReader reader(config);
+  TraceDirectoryJob(options, diagnostics, reader).run();
+
+  EXPECT_EQ(diagnostics.failureCount(), 0U);
+  EXPECT_EQ(reader.paths(), (std::vector<std::string>{(traceDir / "Alpha.ctrace-run.yml").string(),
+                                                     (traceDir / "Beta.ctrace-run.yml").string()}));
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.SWO.csv"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Beta.TB.csv"));
+  EXPECT_EQ(readTestTextFile(traceDir / "Alpha.TB_MTB.csv"), "unselected CSV");
+  EXPECT_EQ(readTestTextFile(traceDir / "Alpha.TB_MTB.ctf" / "sentinel"), "unselected CTF");
+  EXPECT_EQ(readTestTextFile(traceDir / "Other.traceanalysis.xml"), "unselected XML");
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Other.TB_MTB.csv"));
+  EXPECT_FALSE(diagnostics.containsMessage("skipping raw trace channel"));
+  EXPECT_EQ(std::count_if(diagnostics.events().begin(), diagnostics.events().end(), [](const auto& event) {
+              return event.message == "applied ctrace-run meta";
+            }), 2);
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryChannelSelectionSkipsMalformedConfigsWithoutMatchingInputs)
+{
+  const TemporaryTestPath temporaryPath("ctrace-directory-channel-malformed-config-test");
+  const auto& traceDir = temporaryPath.path();
+  writeTestFile(traceDir / "Selected.ctrace-run.yml", "ctrace-run:\n  ctrace-refs: []\n");
+  writeTestFile(traceDir / "Selected.SWO.raw");
+  writeTestFile(traceDir / "Skipped.ctrace-run.yml", "ctrace-run: [");
+  writeTestFile(traceDir / "Skipped.TB.raw", "invalid raw");
+  writeTestFile(traceDir / "Skipped.traceanalysis.xml", "unselected XML");
+
+  CliOptions options;
+  options.traceDir = traceDir.string();
+  options.channels = {"SWO"};
+  options.outputFormat = OutputFormat::Csv;
+  CollectingDiagnosticSink diagnostics;
+  YmlTraceRunConfigReader reader;
+  TraceDirectoryJob(options, diagnostics, reader).run();
+
+  EXPECT_EQ(diagnostics.failureCount(), 0U);
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Selected.SWO.csv"));
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Skipped.TB.csv"));
+  EXPECT_EQ(readTestTextFile(traceDir / "Skipped.traceanalysis.xml"), "unselected XML");
+  EXPECT_FALSE(diagnostics.containsContext("solutionSet", "Skipped"));
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryChannelSelectionCountsInputsBeforeConfigAndPreflightFailures)
+{
+  for (const auto failure : {"configuration", "preflight"}) {
+    SCOPED_TRACE(failure);
+    const TemporaryTestPath temporaryPath("ctrace-directory-channel-failure-test");
+    const auto& traceDir = temporaryPath.path();
+    const std::string validConfig = "ctrace-run:\n  trace-format: unformatted\n  ctrace-refs: []\n";
+    const bool invalidConfig = std::string_view(failure) == "configuration";
+    writeTestFile(traceDir / "Alpha.ctrace-run.yml", invalidConfig ? "ctrace-run: [" : validConfig);
+    if (invalidConfig) {
+      writeTestFile(traceDir / "Alpha.SWO.raw");
+    } else {
+      std::filesystem::create_directory(traceDir / "Alpha.SWO.raw");
+    }
+    writeTestFile(traceDir / "Beta.ctrace-run.yml", validConfig);
+    writeTestFile(traceDir / "Beta.TB.raw");
+
+    CliOptions options;
+    options.traceDir = traceDir.string();
+    options.channels = {"SWO", "TB"};
+    options.outputFormat = OutputFormat::Csv;
+    CollectingDiagnosticSink diagnostics;
+    YmlTraceRunConfigReader reader;
+    TraceDirectoryJob(options, diagnostics, reader).run();
+
+    EXPECT_EQ(diagnostics.failureCount(), 1U);
+    EXPECT_FALSE(diagnostics.containsMessage("no raw trace input found for requested channel"));
+    EXPECT_FALSE(std::filesystem::exists(traceDir / "Alpha.SWO.csv"));
+    EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Beta.TB.csv"));
+    EXPECT_TRUE(diagnostics.containsMessage(invalidConfig ? "failed to parse trace-run configuration"
+                                                         : "not a regular file"));
+  }
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryChannelSelectionReportsMissingChannelsWithinTargetScope)
+{
+  for (const auto& target : {std::optional<std::string>{}, {"Alpha"}}) {
+    SCOPED_TRACE(target.value_or("<all>"));
+    const TemporaryTestPath temporaryPath("ctrace-directory-channel-missing-scope-test");
+    const auto& traceDir = temporaryPath.path();
+    writeTraceInputs(traceDir, {"Alpha"});
+    writeTestFile(traceDir / "Beta.ctrace-run.yml", "ctrace-run:\n");
+    writeTestFile(traceDir / "Beta.TB.raw");
+    auto config = defaultTraceRunConfig();
+    config.traceFormat = TraceRunFormat::Unformatted;
+
+    CliOptions options;
+    options.traceDir = traceDir.string();
+    options.targetName = target;
+    options.channels = {"SWO", "TB", "TB_Absent", "TB_Absent"};
+    options.outputFormat = OutputFormat::Csv;
+    CollectingDiagnosticSink diagnostics;
+    TestTraceRunConfigReader reader(config);
+    TraceDirectoryJob(options, diagnostics, reader).run();
+
+    EXPECT_EQ(diagnostics.failureCount(), target.has_value() ? 2U : 1U);
+    EXPECT_EQ(reader.paths().size(), target.has_value() ? 1U : 2U);
+    EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Alpha.SWO.csv"));
+    EXPECT_EQ(std::filesystem::exists(traceDir / "Beta.TB.csv"), !target.has_value());
+    const auto* missing = findDiagnostic(diagnostics, "no raw trace input found for requested channel TB_Absent");
+    ASSERT_NE(missing, nullptr);
+    EXPECT_EQ(missing->severity, DiagnosticSink::Severity::Error);
+    EXPECT_EQ(missing->impact, DiagnosticSink::Impact::Failing);
+    EXPECT_TRUE(diagnostics.containsContext("traceDir", traceDir.string()));
+    EXPECT_EQ(diagnostics.containsContext("target", "Alpha"), target.has_value());
+    EXPECT_EQ(diagnostics.containsContext("channel", "TB"), target.has_value());
+  }
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryChannelSelectionDoesNotPrepareEmptyTargets)
+{
+  const TemporaryTestPath temporaryPath("ctrace-directory-channel-empty-selection-test");
+  const auto& traceDir = temporaryPath.path();
+  writeTestFile(traceDir / "Skipped.ctrace-run.yml", "invalid config");
+  writeTestFile(traceDir / "Skipped.TB.raw", "unselected raw");
+  writeTestFile(traceDir / "Skipped.traceanalysis.xml", "unselected XML");
+  CliOptions options;
+  options.traceDir = traceDir.string();
+  options.channels = {"SWO", "SWO"};
+  options.outputFormat = OutputFormat::All;
+  CollectingDiagnosticSink diagnostics;
+  TestTraceRunConfigReader reader({}, true);
+  TraceDirectoryJob(options, diagnostics, reader).run();
+
+  EXPECT_TRUE(reader.paths().empty());
+  EXPECT_EQ(diagnostics.failureCount(), 1U);
+  EXPECT_TRUE(diagnostics.containsMessage("no raw trace input found for requested channel SWO"));
+  EXPECT_EQ(readTestTextFile(traceDir / "Skipped.traceanalysis.xml"), "unselected XML");
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Skipped.TB.csv"));
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryBatchCheckAndExplicitConfig)
@@ -182,7 +341,7 @@ TEST(CtraceUnitTests, testTraceDirectoryBatchCheckAndExplicitConfig)
   ASSERT_TRUE(diagnostics.failureCount() == batchCheckpoint) << "TraceDirectoryJob batch check failed";
   ASSERT_TRUE(batchReader.paths().size() == 2U) << "TraceDirectoryJob batch should read every trace-run file";
   ASSERT_TRUE(!std::filesystem::exists(traceDir / "Alpha.SWO.csv")) << "check-only batch should not create CSV output";
-  ASSERT_TRUE(!std::filesystem::exists(traceDir / "Alpha.ctf")) << "check-only batch should not create CTF output";
+  ASSERT_TRUE(!std::filesystem::exists(traceDir / "Alpha.SWO.ctf")) << "check-only batch should not create CTF output";
 
   writeTestFile(traceDir / "Broken.ctrace-run.yml", "ctrace-run:\n");
   writeTestFile(traceDir / "Broken.SWO.raw", std::string{static_cast<char>(0x01), 'A'});
@@ -197,6 +356,60 @@ TEST(CtraceUnitTests, testTraceDirectoryBatchCheckAndExplicitConfig)
   brokenJob.run();
   ASSERT_TRUE(diagnostics.failureCount() > brokenCheckpoint)
       << "check-only trace directory should fail on decoder error packets";
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryKeepsCaptureOutputsAfterSharedXmlFailure)
+{
+  /** @brief Injects a conflicting XML target either before preparation or just before completion. */
+  class XmlFailureSink final : public DiagnosticSink {
+  public:
+    XmlFailureSink(std::filesystem::path path, bool duringDecode)
+      : m_path(std::move(path)), m_duringDecode(duringDecode)
+    {
+      if (!m_duringDecode) {
+        std::filesystem::create_directory(m_path);
+      }
+    }
+
+    CollectingDiagnosticSink recorded;
+
+  protected:
+    void write(const Event& event) override
+    {
+      recorded.report(event);
+      if (m_duringDecode && event.message.find("processed ") == 0U) {
+        std::filesystem::create_directory(m_path);
+        m_duringDecode = false;
+      }
+    }
+
+  private:
+    std::filesystem::path m_path;
+    bool m_duringDecode;
+  };
+
+  for (const auto duringDecode : {false, true}) {
+    SCOPED_TRACE(duringDecode);
+    const TemporaryTestPath directory("ctrace-shared-xml-failure");
+    writeTraceInputs(directory.path(), {"Alpha", "Beta"});
+    for (const auto* target : {"Alpha", "Beta"}) {
+      writeTestFile(directory.path() / (std::string(target) + ".SWO.raw"),
+                    std::string{"\0\0\0\0\0\x80\x15\0", 8U});
+    }
+    CliOptions options;
+    options.traceDir = directory.path().string();
+    options.outputFormat = OutputFormat::All;
+    XmlFailureSink diagnostics(directory.path() / "Alpha.traceanalysis.xml", duringDecode);
+    TestTraceRunConfigReader reader;
+    TraceDirectoryJob(options, diagnostics, reader).run();
+    EXPECT_GT(diagnostics.failureCount(), 0U);
+    EXPECT_TRUE(diagnostics.recorded.containsContext("backend", "trace-compass"));
+    for (const auto* target : {"Alpha", "Beta"}) {
+      EXPECT_TRUE(std::filesystem::is_regular_file(directory.path() / (std::string(target) + ".SWO.csv")));
+      EXPECT_TRUE(std::filesystem::is_regular_file(directory.path() / (std::string(target) + ".SWO.ctf") / "metadata"));
+    }
+    EXPECT_TRUE(std::filesystem::is_regular_file(directory.path() / "Beta.traceanalysis.xml"));
+  }
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryDecodesFormattedInputThroughRawFrontend)
@@ -230,20 +443,18 @@ TEST(CtraceUnitTests, testTraceDirectoryDecodesFormattedInputThroughRawFrontend)
   EXPECT_FALSE(diagnostics.containsMessage("skipping raw trace channel"));
   EXPECT_FALSE(diagnostics.containsMessage("formatted raw trace input size"));
   EXPECT_NE(readTestTextFile(traceDir / "Formatted.TB.csv").find(",1,itm,1,0x41,,,"), std::string::npos);
-  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Formatted.ctf" / "stream_1"));
-  EXPECT_FALSE(std::filesystem::exists(traceDir / "Formatted.ctf" / "stream_0"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Formatted.TB.ctf" / "stream_1"));
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Formatted.TB.ctf" / "stream_0"));
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Formatted.TB.traceanalysis.xml"));
 }
 
-TEST(CtraceUnitTests, testTraceDirectoryPreflightsFormattedAlignmentBeforeDecoderAndArtifacts)
+TEST(CtraceUnitTests, testTraceDirectoryReplacesStaleCsvWithIncompleteFormatterFrameError)
 {
   const TemporaryTestPath temporaryPath("ctrace-trace-directory-formatted-preflight-test");
   const auto traceDir = temporaryPath.path() / ".trace";
   writeTestFile(traceDir / "Partial.ctrace-run.yml", "ctrace-run:\n");
   writeTestFile(traceDir / "Partial.TB.raw", std::string(15U, 'f'));
   writeTestFile(traceDir / "Partial.TB.csv", "csv sentinel");
-  writeTestFile(traceDir / "Partial.ctf" / "sentinel", "ctf sentinel");
-  writeTestFile(traceDir / "Partial.TB.traceanalysis.xml", "xml sentinel");
 
   TraceRunConfig config;
   config.traceFormat = TraceRunFormat::Formatted;
@@ -252,19 +463,19 @@ TEST(CtraceUnitTests, testTraceDirectoryPreflightsFormattedAlignmentBeforeDecode
   CliOptions options;
   options.traceDir = traceDir.string();
   options.targetName = "Partial";
-  options.outputFormat = OutputFormat::All;
+  options.outputFormat = OutputFormat::Csv;
 
   CollectingDiagnosticSink diagnostics;
   TestTraceRunConfigReader reader(config);
   TraceDirectoryJob(options, diagnostics, reader).run();
 
-  EXPECT_TRUE(diagnostics.containsMessage("formatted raw trace input size must be a multiple of 16 bytes"));
-  EXPECT_FALSE(diagnostics.containsMessage("formatted trace input is not enabled yet"));
+  const std::string message = "Incomplete formatter frame at end of file; discarded bytes: 15";
+  EXPECT_EQ(diagnostics.failureCount(), 1U);
+  EXPECT_TRUE(diagnostics.containsMessage(message));
   EXPECT_FALSE(diagnostics.containsMessage("CTF output requires timestamps.clock"));
-  EXPECT_FALSE(diagnostics.containsMessage("applied ctrace-run meta"));
-  EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.csv"), "csv sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Partial.ctf" / "sentinel"), "ctf sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.traceanalysis.xml"), "xml sentinel");
+  EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.csv"),
+            "cycles,stream,type,index,value,pc,address,note\n,,error,,,,," + message + "\n");
+  EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.raw"), std::string(15U, 'f'));
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryRejectsDirectoryInputBeforeArtifacts)
@@ -274,7 +485,7 @@ TEST(CtraceUnitTests, testTraceDirectoryRejectsDirectoryInputBeforeArtifacts)
   writeTestFile(traceDir / "Directory.ctrace-run.yml", "ctrace-run:\n");
   std::filesystem::create_directory(traceDir / "Directory.SWO.raw");
   writeTestFile(traceDir / "Directory.SWO.csv", "csv sentinel");
-  writeTestFile(traceDir / "Directory.ctf" / "sentinel", "ctf sentinel");
+  writeTestFile(traceDir / "Directory.SWO.ctf" / "sentinel", "ctf sentinel");
   writeTestFile(traceDir / "Directory.SWO.traceanalysis.xml", "xml sentinel");
 
   CliOptions options;
@@ -287,7 +498,7 @@ TEST(CtraceUnitTests, testTraceDirectoryRejectsDirectoryInputBeforeArtifacts)
   EXPECT_TRUE(diagnostics.containsMessage("raw trace input is not a regular file"));
   EXPECT_FALSE(diagnostics.containsMessage("applied ctrace-run meta"));
   EXPECT_EQ(readTestTextFile(traceDir / "Directory.SWO.csv"), "csv sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Directory.ctf" / "sentinel"), "ctf sentinel");
+  EXPECT_EQ(readTestTextFile(traceDir / "Directory.SWO.ctf" / "sentinel"), "ctf sentinel");
   EXPECT_EQ(readTestTextFile(traceDir / "Directory.SWO.traceanalysis.xml"), "xml sentinel");
 }
 
@@ -302,7 +513,7 @@ TEST(CtraceUnitTests, testTraceDirectoryRejectsDanglingSymlinkBeforeArtifacts)
     GTEST_SKIP() << error.message();
   }
   writeTestFile(traceDir / "Dangling.SWO.csv", "csv sentinel");
-  writeTestFile(traceDir / "Dangling.ctf" / "sentinel", "ctf sentinel");
+  writeTestFile(traceDir / "Dangling.SWO.ctf" / "sentinel", "ctf sentinel");
   writeTestFile(traceDir / "Dangling.SWO.traceanalysis.xml", "xml sentinel");
 
   CliOptions options;
@@ -315,7 +526,7 @@ TEST(CtraceUnitTests, testTraceDirectoryRejectsDanglingSymlinkBeforeArtifacts)
   EXPECT_TRUE(diagnostics.containsMessage("raw trace input is not a regular file"));
   EXPECT_FALSE(diagnostics.containsMessage("applied ctrace-run meta"));
   EXPECT_EQ(readTestTextFile(traceDir / "Dangling.SWO.csv"), "csv sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Dangling.ctf" / "sentinel"), "ctf sentinel");
+  EXPECT_EQ(readTestTextFile(traceDir / "Dangling.SWO.ctf" / "sentinel"), "ctf sentinel");
   EXPECT_EQ(readTestTextFile(traceDir / "Dangling.SWO.traceanalysis.xml"), "xml sentinel");
 }
 
@@ -350,67 +561,51 @@ TEST(CtraceUnitTests, testTraceDirectoryDecodesExplicitUnformattedTraceBuffersAn
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Plain.ER.csv"));
 }
 
-TEST(CtraceUnitTests, testTraceDirectoryRejectsAmbiguousExplicitInputsWithoutTouchingArtifacts)
+TEST(CtraceUnitTests, testTraceDirectoryDecodesAllExplicitInputsWithoutReplacingLegacyBundles)
 {
-  const TemporaryTestPath temporaryPath("ctrace-trace-directory-ambiguous-input-test");
+  const TemporaryTestPath temporaryPath("ctrace-trace-directory-multiple-input-test");
   const auto traceDir = temporaryPath.path() / ".trace";
-  writeTestFile(traceDir / "Ambiguous.ctrace-run.yml", "ctrace-run:\n");
-  writeTestFile(traceDir / "Ambiguous.SWO.raw");
-  writeTestFile(traceDir / "Ambiguous.TB.raw");
-  writeTestFile(traceDir / "Ambiguous.SWO.csv", "swo sentinel");
-  writeTestFile(traceDir / "Ambiguous.TB.csv", "tb sentinel");
-  writeTestFile(traceDir / "Ambiguous.ctf" / "sentinel", "ctf sentinel");
-  writeTestFile(traceDir / "Ambiguous.SWO.traceanalysis.xml", "swo xml sentinel");
-  writeTestFile(traceDir / "Ambiguous.TB.traceanalysis.xml", "tb xml sentinel");
-  writeTestFile(traceDir / "TbNamed.ctrace-run.yml", "ctrace-run:\n");
-  writeTestFile(traceDir / "TbNamed.TB.raw");
-  writeTestFile(traceDir / "TbNamed.TB_MTB.raw");
-  writeTestFile(traceDir / "TbNamed.TB.csv", "tb sentinel");
-  writeTestFile(traceDir / "TbNamed.TB_MTB.csv", "named sentinel");
-  writeTestFile(traceDir / "TbNamed.ctf" / "sentinel", "ctf sentinel");
-  writeTestFile(traceDir / "TbNamed.TB.traceanalysis.xml", "tb xml sentinel");
-  writeTestFile(traceDir / "TbNamed.TB_MTB.traceanalysis.xml", "named xml sentinel");
-  writeTestFile(traceDir / "NamedPair.ctrace-run.yml", "ctrace-run:\n");
-  writeTestFile(traceDir / "NamedPair.TB_MTB.raw");
-  writeTestFile(traceDir / "NamedPair.TB_ETB.raw");
-  writeTestFile(traceDir / "NamedPair.TB_MTB.csv", "mtb sentinel");
-  writeTestFile(traceDir / "NamedPair.TB_ETB.csv", "etb sentinel");
-  writeTestFile(traceDir / "NamedPair.ctf" / "sentinel", "ctf sentinel");
-  writeTestFile(traceDir / "NamedPair.TB_MTB.traceanalysis.xml", "mtb xml sentinel");
-  writeTestFile(traceDir / "NamedPair.TB_ETB.traceanalysis.xml", "etb xml sentinel");
+  writeTestFile(traceDir / "Multiple.ctrace-run.yml", "ctrace-run:\n");
+  writeTestFile(traceDir / "Multiple.ctf" / "sentinel", "legacy bundle");
+  writeTestFile(traceDir / "Multiple.traceanalysis.xml", "old target XML");
+  const std::vector<std::string> channels{"SWO", "TB", "TB_ETB", "TB_MTB"};
+  for (const auto& channel : channels) {
+    const auto capture = "Multiple." + channel;
+    writeTestFile(traceDir / (capture + ".raw"));
+    writeTestFile(traceDir / (capture + ".csv"), "csv sentinel");
+    writeTestFile(traceDir / (capture + ".ctf") / "sentinel", "ctf sentinel");
+    writeTestFile(traceDir / (capture + ".traceanalysis.xml"), "xml sentinel");
+  }
 
   auto config = defaultTraceRunConfig();
   config.traceFormat = TraceRunFormat::Unformatted;
   CliOptions options;
   options.traceDir = traceDir.string();
+  options.targetName = "Multiple";
   options.outputFormat = OutputFormat::All;
 
   CollectingDiagnosticSink diagnostics;
   TestTraceRunConfigReader reader(config);
   TraceDirectoryJob(options, diagnostics, reader).run();
 
-  EXPECT_TRUE(diagnostics.containsMessage("multiple eligible raw trace inputs found"));
-  EXPECT_FALSE(diagnostics.containsMessage("applied ctrace-run meta"));
-  EXPECT_EQ(readTestTextFile(traceDir / "Ambiguous.SWO.csv"), "swo sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Ambiguous.TB.csv"), "tb sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Ambiguous.ctf" / "sentinel"), "ctf sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Ambiguous.SWO.traceanalysis.xml"), "swo xml sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "Ambiguous.TB.traceanalysis.xml"), "tb xml sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "TbNamed.TB.csv"), "tb sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "TbNamed.TB_MTB.csv"), "named sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "TbNamed.ctf" / "sentinel"), "ctf sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "TbNamed.TB.traceanalysis.xml"), "tb xml sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "TbNamed.TB_MTB.traceanalysis.xml"), "named xml sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "NamedPair.TB_MTB.csv"), "mtb sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "NamedPair.TB_ETB.csv"), "etb sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "NamedPair.ctf" / "sentinel"), "ctf sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "NamedPair.TB_MTB.traceanalysis.xml"), "mtb xml sentinel");
-  EXPECT_EQ(readTestTextFile(traceDir / "NamedPair.TB_ETB.traceanalysis.xml"), "etb xml sentinel");
+  EXPECT_EQ(diagnostics.failureCount(), 0U);
+  EXPECT_EQ(reader.paths().size(), 1U);
+  EXPECT_EQ(readTestTextFile(traceDir / "Multiple.ctf" / "sentinel"), "legacy bundle");
+  for (const auto& channel : channels) {
+    const auto capture = "Multiple." + channel;
+    EXPECT_EQ(readTestTextFile(traceDir / (capture + ".csv")), "cycles,stream,type,index,value,pc,address,note\n");
+    EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / (capture + ".ctf") / "metadata"));
+    EXPECT_FALSE(std::filesystem::exists(traceDir / (capture + ".ctf") / "sentinel"));
+    EXPECT_EQ(readTestTextFile(traceDir / (capture + ".traceanalysis.xml")), "xml sentinel");
+    EXPECT_TRUE(diagnostics.containsContext("inputChannel", channel));
+    EXPECT_TRUE(diagnostics.containsContext("input", (traceDir / (capture + ".raw")).string()));
+  }
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Multiple.traceanalysis.xml"));
   EXPECT_EQ(std::count_if(diagnostics.events().begin(), diagnostics.events().end(),
                           [](const auto& event) {
-                            return event.message.find("multiple eligible raw trace inputs found") != std::string::npos;
+                            return event.message == "applied ctrace-run meta";
                           }),
-            3U);
+            channels.size());
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryReportsNormalizedSetupWarningWithContext)
@@ -451,6 +646,7 @@ TEST(CtraceUnitTests, testTraceDirectoryReportsNormalizedSetupWarningWithContext
   EXPECT_EQ(warning->severity, DiagnosticSink::Severity::Warning);
   EXPECT_EQ(warning->impact, DiagnosticSink::Impact::NonFailing);
   const std::vector<std::pair<std::string, std::string>> expectedContext{
+      {"inputChannel", "TB"}, {"input", (traceDir / "Conflicting.TB.raw").string()},
       {"config", configPath.string()}, {"pname", "core"}, {"line", "12"}};
   EXPECT_EQ(warning->context, expectedContext);
   EXPECT_EQ(diagnostics.failureCount(), 0U);
@@ -458,6 +654,49 @@ TEST(CtraceUnitTests, testTraceDirectoryReportsNormalizedSetupWarningWithContext
   const auto csv = readTestTextFile(traceDir / "Conflicting.TB.csv");
   EXPECT_NE(csv.find(",1,itm,1,0x41,,,"), std::string::npos);
   EXPECT_NE(csv.find(",1,itm,2,0x41,,,"), std::string::npos);
+}
+
+TEST(CtraceUnitTests, testTraceDirectoryContinuesAfterInputSpecificMetadataFailure)
+{
+  const TemporaryTestPath temporaryPath("ctrace-trace-directory-mixed-metadata-test");
+  const auto& traceDir = temporaryPath.path();
+  writeTraceInputs(traceDir, {"Multicore"});
+  writeTestFile(traceDir / "Multicore.TB.raw");
+
+  TraceRunConfig config;
+  config.setups = {
+      TraceRunTestSupport::makeTimestampSetup("core0", 100000000U, 1U),
+      TraceRunTestSupport::makeTimestampSetup("core1", 200000000U, 4U),
+  };
+  config.references = {
+      TraceRunTestSupport::makeReference("itm", "core0", 1U, {}, "core0/itm"),
+      TraceRunTestSupport::makeReference("itm", "core1", 2U, {}, "core1/itm"),
+  };
+  config.references.front().info = {"producer note"};
+
+  CliOptions options;
+  options.traceDir = traceDir.string();
+  options.outputFormat = OutputFormat::All;
+  CollectingDiagnosticSink diagnostics;
+  TestTraceRunConfigReader reader(config);
+  TraceDirectoryJob(options, diagnostics, reader).run();
+
+  EXPECT_EQ(reader.paths().size(), 1U);
+  EXPECT_EQ(diagnostics.failureCount(), 1U);
+  EXPECT_TRUE(diagnostics.containsMessage("different timestamps.itm-prescaler values"));
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Multicore.SWO.csv"));
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "Multicore.SWO.ctf"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Multicore.TB.csv"));
+  EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Multicore.TB.ctf" / "metadata"));
+  EXPECT_EQ(std::count_if(diagnostics.events().begin(), diagnostics.events().end(), [](const auto& event) {
+              return event.message == "producer note";
+            }), 1);
+  for (const auto& event : diagnostics.events()) {
+    if (event.impact == DiagnosticSink::Impact::Failing) {
+      EXPECT_NE(std::find(event.context.begin(), event.context.end(),
+                          std::make_pair(std::string("inputChannel"), std::string("SWO"))), event.context.end());
+    }
+  }
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryReportsGenerationDiagnosticsAndMissingSwo)
@@ -476,7 +715,7 @@ TEST(CtraceUnitTests, testTraceDirectoryReportsGenerationDiagnosticsAndMissingSw
   reported.warning = {"producer warning", "second producer warning"};
   reported.error = {"producer error", "second producer error"};
   TraceRunReference emptyError = reported;
-  emptyError.ctraceRef = "core/pmu";
+  emptyError.ref = "core/pmu";
   emptyError.type = "pmu";
   emptyError.info.clear();
   emptyError.warning = {""};
@@ -484,7 +723,7 @@ TEST(CtraceUnitTests, testTraceDirectoryReportsGenerationDiagnosticsAndMissingSw
   auto channelZero = TraceRunTestSupport::makeReference("itm", std::nullopt, std::nullopt, {0U}, "core/itm");
   channelZero.error = {"channel zero diagnostic"};
   TraceRunReference noStream = reported;
-  noStream.ctraceRef = "core/no-stream";
+  noStream.ref = "core/no-stream";
   noStream.stream.reset();
   noStream.warning.clear();
   noStream.error.clear();
@@ -568,7 +807,7 @@ TEST(CtraceUnitTests, testTraceDirectoryChecksOutputRequirementsAfterReferenceEr
   EXPECT_TRUE(diagnostics.containsMessage("CTF output requires timestamps.clock"));
   EXPECT_GT(diagnostics.failureCount(), 0U);
   EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "MissingClock.SWO.csv"));
-  EXPECT_FALSE(std::filesystem::exists(traceDir / "MissingClock.ctf"));
+  EXPECT_FALSE(std::filesystem::exists(traceDir / "MissingClock.SWO.ctf"));
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryReportsConfigFailureAndRequiresDirectory)
@@ -634,7 +873,7 @@ TEST(CtraceUnitTests, testFileDecodeJobHandlesDisabledCtf)
   EXPECT_NO_THROW(disabled.run());
   EXPECT_TRUE(diagnostics.containsMessage("CTF output requires timestamps.clock"));
   EXPECT_FALSE(sessionCreated);
-  EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "empty.ctf"));
+  EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "empty.SWO.ctf"));
 }
 
 TEST(CtraceUnitTests, testFileDecodeJobUsesInjectedSessionForFormattedInput)
@@ -663,16 +902,14 @@ TEST(CtraceUnitTests, testFileDecodeJobUsesInjectedSessionForFormattedInput)
   EXPECT_TRUE(sessionCreated);
   EXPECT_FALSE(diagnostics.containsMessage("formatted trace input is not enabled yet"));
   EXPECT_EQ(readTestTextFile(temporaryPath.path() / "formatted.TB.csv"),
-            "cycles,stream,type,source,value,pc,address,note\n");
+            "cycles,stream,type,index,value,pc,address,note\n");
 }
 
 TEST(CtraceUnitTests, testInputSelectionAndPreflightNeverConstructDecoder)
 {
   const TemporaryTestPath temporaryPath("ctrace-input-before-decoder-test");
   const auto& root = temporaryPath.createDirectory();
-  writeTestFile(root / "Ambiguous.SWO.raw");
-  writeTestFile(root / "Ambiguous.TB.raw");
-  writeTestFile(root / "Partial.TB.raw", std::string(15U, 'f'));
+  std::filesystem::create_directory(root / "Directory.SWO.raw");
 
   bool sessionCreated = false;
   const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
@@ -686,48 +923,47 @@ TEST(CtraceUnitTests, testInputSelectionAndPreflightNeverConstructDecoder)
   options.outputFormat = OutputFormat::All;
   const auto run = [&](const std::filesystem::path& configFile, TraceRunConfig config) {
     config.path = configFile.string();
-    auto input = TraceRunDiscovery::resolveInput(std::move(config));
+    const auto inputs = TraceRunDiscovery::selectInputs(config.path);
+    auto input = TraceRunDiscovery::resolveInput(std::move(config), inputs.at(0U));
     FileDecodeJob(options, std::move(input), diagnostics, factory).run();
   };
 
   EXPECT_TRUE(throwsWithMessage([&] { run(root / "Missing.ctrace-run.yml", {}); }, "no eligible raw trace input"));
   TraceRunConfig unformatted;
   unformatted.traceFormat = TraceRunFormat::Unformatted;
-  EXPECT_TRUE(throwsWithMessage([&] { run(root / "Ambiguous.ctrace-run.yml", unformatted); },
-                                "multiple eligible raw trace inputs"));
-  TraceRunConfig formatted;
-  formatted.traceFormat = TraceRunFormat::Formatted;
-  formatted.references.push_back(TraceRunTestSupport::makeReference("itm", "core", 1U, {}, "core/itm"));
-  EXPECT_TRUE(throwsWithMessage([&] { run(root / "Partial.ctrace-run.yml", formatted); }, "multiple of 16 bytes"));
+  EXPECT_TRUE(throwsWithMessage([&] { run(root / "Directory.ctrace-run.yml", unformatted); },
+                                "not a regular file"));
   EXPECT_FALSE(sessionCreated);
-  EXPECT_FALSE(std::filesystem::exists(root / "Missing.ctf"));
-  EXPECT_FALSE(std::filesystem::exists(root / "Ambiguous.ctf"));
-  EXPECT_FALSE(std::filesystem::exists(root / "Partial.ctf"));
+  EXPECT_FALSE(std::filesystem::exists(root / "Missing.SWO.ctf"));
+  EXPECT_FALSE(std::filesystem::exists(root / "Directory.SWO.ctf"));
 }
 
 /** @brief Checks the unfiltered final CSV row and matching route-independent CLI diagnostic. */
 static void expectGlobalDecodeAbort(const std::filesystem::path& csvPath, const CollectingDiagnosticSink& diagnostics,
-                                    std::uint64_t processed, std::string_view reason)
+                                    std::uint64_t processed, std::string_view reason,
+                                    std::string_view compactReason)
 {
   const auto lines = readTestLines(csvPath);
   ASSERT_GE(lines.size(), 2U);
-  EXPECT_EQ(lines.front(), "cycles,stream,type,source,value,pc,address,note");
-  EXPECT_EQ(lines.back().find(",,error,,,,,"), 0U) << "abort must have no timestamp, stream, or source";
+  EXPECT_EQ(lines.front(), "cycles,stream,type,index,value,pc,address,note");
+  EXPECT_EQ(lines.back().find(",,error,,,,,"), 0U) << "abort must have no timestamp, stream, or index";
   const auto prefix = "decode aborted after processing " + std::to_string(processed) +
                       " input bytes; trace is incomplete: ";
-  EXPECT_NE(lines.back().find(prefix), std::string::npos);
-  EXPECT_NE(lines.back().find(reason), std::string::npos);
+  const auto compact = "Decode aborted; trace incomplete; " + std::string(compactReason);
+  EXPECT_EQ(lines.back(), ",,error,,,,," + compact);
   EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
-              return line.find("decode aborted after processing ") != std::string::npos;
+              return line.find("Decode aborted; trace incomplete") != std::string::npos;
             }), 1);
   std::size_t globalErrors = 0U;
   for (const auto& event : diagnostics.events()) {
-    if (event.message.find(prefix) != 0U) {
+    if (event.message != compact) {
       continue;
     }
     ++globalErrors;
     EXPECT_EQ(event.severity, DiagnosticSink::Severity::Error);
-    EXPECT_NE(event.message.find(reason), std::string::npos);
+    ASSERT_TRUE(event.detailedMessage.has_value());
+    EXPECT_EQ(event.detailedMessage->find(prefix), 0U);
+    EXPECT_NE(event.detailedMessage->find(reason), std::string::npos);
     EXPECT_TRUE(std::none_of(event.context.begin(), event.context.end(), [](const auto& item) {
       return item.first == "stream";
     }));
@@ -766,7 +1002,8 @@ TEST(CtraceUnitTests, testFileDecodeJobRetainsCsvAfterFatalDecoderError)
   EXPECT_NO_THROW(job.run());
   EXPECT_GT(diagnostics.failureCount(), 0U);
   const auto csvPath = temporaryPath.path() / "fatal.SWO.csv";
-  expectGlobalDecodeAbort(csvPath, diagnostics, 1U, "OpenCSD aborted decode: OpenCSD reported a system error");
+  expectGlobalDecodeAbort(csvPath, diagnostics, 1U, "OpenCSD aborted decode: OpenCSD reported a system error",
+                          "OpenCSD system error");
   EXPECT_EQ(readTestLines(csvPath).size(), 2U) << "the excluded route error must remain filtered";
 }
 
@@ -787,8 +1024,85 @@ TEST(CtraceUnitTests, testFileDecodeJobRetainsCsvForDecoderInitializationFailure
   FileDecodeJob job(options, testInput(rawPath), diagnostics, std::move(factory));
   EXPECT_NO_THROW(job.run());
   const auto csvPath = temporaryPath.path() / "startup.SWO.csv";
-  expectGlobalDecodeAbort(csvPath, diagnostics, 0U, "synthetic decoder initialization failure");
+  expectGlobalDecodeAbort(csvPath, diagnostics, 0U, "synthetic decoder initialization failure",
+                          "OpenCSD initialization failed");
   EXPECT_EQ(readTestLines(csvPath).size(), 2U);
+}
+
+TEST(CtraceUnitTests, testFileDecodeJobRetainsFormatterTailAfterEarlyDecoderFailure)
+{
+  for (const bool failInitialization : {false, true}) {
+    SCOPED_TRACE(failInitialization);
+    const TemporaryTestPath temporaryPath("ctrace-file-decode-early-fatal-with-tail-test");
+    const auto rawPath = temporaryPath.path() / "Early.TB.raw";
+    std::string raw(65536U, 'f');
+    raw.append("\xde\xad\xbe", 3U);
+    writeTestFile(rawPath, raw);
+    TraceRunConfig config;
+    config.traceFormat = TraceRunFormat::Formatted;
+    config.references.push_back(TraceRunTestSupport::makeReference("itm", "core", 1U, {}, "core/itm"));
+    CliOptions options;
+    options.outputFormat = OutputFormat::Csv;
+    options.selection = TraceSelection{{"itm"}, {2U}};
+    CollectingDiagnosticSink diagnostics;
+    const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+    script->pushes = {{OCSD_RESP_FATAL_SYS_ERR, 16U}};
+    const auto scriptedFactory = OpenCsdSessionTestSupport::scriptedFactory(script);
+    OpenCsdItmSessionFactory factory = [&](OpenCsdPacketCollector& collector, OpenCsdErrorController& errors)
+        -> std::unique_ptr<OpenCsdItmSessionInterface> {
+      if (failInitialization) {
+        throw OpenCsdItmSessionError("synthetic decoder initialization failure");
+      }
+      return scriptedFactory(collector, errors);
+    };
+    FileDecodeJob job(options, testInput(rawPath, config), diagnostics, std::move(factory));
+    EXPECT_NO_THROW(job.run());
+    const std::string message = "Incomplete formatter frame at end of file; discarded bytes: 3";
+    const auto* tail = findDiagnostic(diagnostics, message);
+    ASSERT_NE(tail, nullptr);
+    EXPECT_EQ(tail->severity, DiagnosticSink::Severity::Error);
+    const auto csv = readTestTextFile(temporaryPath.path() / "Early.TB.csv");
+    EXPECT_NE(csv.find(",,error,,,,," + message + "\n"), std::string::npos);
+    EXPECT_NE(csv.find(",,error,,,,,Decode aborted; trace incomplete"), std::string::npos);
+    EXPECT_EQ(readTestLines(temporaryPath.path() / "Early.TB.csv").size(), 3U);
+    EXPECT_EQ(script->pushCalls, failInitialization ? 0U : 1U);
+    EXPECT_EQ(script->endCalls, 0U);
+    EXPECT_EQ(readTestTextFile(rawPath), raw);
+  }
+}
+
+TEST(CtraceUnitTests, testFileDecodeJobPreservesFatalPacketContextWithoutInventingPacketPosition)
+{
+  const TemporaryTestPath temporaryPath("ctrace-file-decode-fatal-packet-test");
+  const auto rawPath = temporaryPath.path() / "packet.SWO.raw";
+  writeTestFile(rawPath, std::string(16U, 'x'));
+  CliOptions options;
+  options.outputFormat = OutputFormat::Csv;
+  CollectingDiagnosticSink diagnostics;
+  OpenCsdItmSessionFactory factory = [](OpenCsdPacketCollector&, OpenCsdErrorController&)
+      -> std::unique_ptr<OpenCsdItmSessionInterface> {
+    TraceMessage reason = TracePacketDiagnostic{TracePacketDiagnosticKind::Incomplete, 14U};
+    reason.packet = TracePacketContext{TracePacketKind::Dwt, 2U, std::vector<std::uint8_t>{0x17U, 0x34U}};
+    throw OpenCsdFatalError(std::move(reason), 16U);
+  };
+  FileDecodeJob job(options, testInput(rawPath), diagnostics, std::move(factory));
+  EXPECT_NO_THROW(job.run());
+  const auto* failure = findDiagnostic(diagnostics, "Decode aborted; trace incomplete; Incomplete ITM packet at EOF");
+  ASSERT_NE(failure, nullptr);
+  ASSERT_TRUE(failure->detailedMessage.has_value());
+  EXPECT_NE(failure->detailedMessage->find("packet_bytes=[17 34]"), std::string::npos);
+  EXPECT_NE(std::find(failure->detailedContext.begin(), failure->detailedContext.end(),
+                      std::make_pair(std::string("packet_bytes_kind"), std::string("file"))),
+            failure->detailedContext.end());
+  ASSERT_TRUE(failure->rawLocation.has_value());
+  EXPECT_EQ(failure->rawLocation->kind, RawDiagnosticLocation::Kind::InputProgress);
+  EXPECT_EQ(failure->rawLocation->offset, 16U);
+  EXPECT_TRUE(std::none_of(failure->detailedContext.begin(), failure->detailedContext.end(),
+                           [](const auto& item) { return item.first == "raw_end"; }))
+      << "input progress plus protocol packet size is not a physical packet interval";
+  EXPECT_EQ(diagnostics.failureCount(), 1U);
+  EXPECT_EQ(readTestLines(temporaryPath.path() / "packet.SWO.csv").back(),
+            ",,error,,,,,Decode aborted; trace incomplete; Incomplete ITM packet at EOF");
 }
 
 TEST(CtraceUnitTests, testFileDecodeJobKeepsSafePrefixAndRejectsFatalBatchForAllOutputs)
@@ -815,18 +1129,18 @@ TEST(CtraceUnitTests, testFileDecodeJobKeepsSafePrefixAndRejectsFatalBatchForAll
 
   FileDecodeJob job(options, testInput(rawPath, config), diagnostics,
                     OpenCsdSessionTestSupport::scriptedFactory(script));
-  EXPECT_NO_THROW(job.run());
+  EXPECT_FALSE(job.run().has_value());
   EXPECT_EQ(script->pushCalls, 2U);
   EXPECT_EQ(script->endCalls, 0U);
   const auto csvPath = temporaryPath.path() / "prefix.TB.csv";
-  expectGlobalDecodeAbort(csvPath, diagnostics, 32U, "synthetic fatal tail");
+  expectGlobalDecodeAbort(csvPath, diagnostics, 32U, "synthetic fatal tail",
+                          "OpenCSD out of memory");
   const auto lines = readTestLines(csvPath);
   ASSERT_EQ(lines.size(), 3U);
   EXPECT_EQ(lines[1], "42,1,itm,1,0x41,,,");
   EXPECT_EQ(readTestTextFile(csvPath).find("0x58"), std::string::npos)
       << "callbacks from the fatal root operation must never reach the retained CSV";
-  EXPECT_TRUE(diagnostics.containsMessage("synthetic fatal tail"));
-  EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "prefix.ctf"));
+  EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "prefix.TB.ctf"));
   EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "prefix.TB.traceanalysis.xml"));
 }
 
@@ -852,8 +1166,8 @@ TEST(CtraceUnitTests, testFileDecodeJobRetainsCsvAfterFatalEndOfTrace)
   EXPECT_NO_THROW(job.run());
   EXPECT_EQ(script->endCalls, 1U);
   const auto csvPath = temporaryPath.path() / "end.SWO.csv";
-  expectGlobalDecodeAbort(csvPath, diagnostics, 16U, "OpenCSD aborted end-of-trace processing");
-  EXPECT_TRUE(diagnostics.containsMessage("synthetic end-of-trace failure"));
+  expectGlobalDecodeAbort(csvPath, diagnostics, 16U, "synthetic end-of-trace failure",
+                          "End of trace: OpenCSD error");
   const auto lines = readTestLines(csvPath);
   ASSERT_EQ(lines.size(), 3U);
   EXPECT_EQ(lines[1], "42,,itm,1,0x41,,,");
@@ -873,6 +1187,35 @@ TEST(CtraceUnitTests, testFileDecodeJobReportsRawInputReadFailuresWithPath)
   const auto message = captureExceptionMessage([&] { job.run(); });
   ASSERT_TRUE(message.has_value());
   EXPECT_EQ(*message, "failed to read input file: " + rawPath.string());
+}
+
+TEST(CtraceUnitTests, testFileDecodeJobRejectsFormatterTailRemovedAfterPreflight)
+{
+  const TemporaryTestPath temporaryPath("ctrace-file-decode-missing-tail-test");
+  const auto rawPath = temporaryPath.path() / "Shrunk.TB.raw";
+  // Keep the terminal byte outside the stream buffer populated while preflighting the input.
+  writeTestFile(rawPath, std::string(65537U, 'f'));
+  TraceRunConfig config;
+  config.traceFormat = TraceRunFormat::Formatted;
+  config.references.push_back(TraceRunTestSupport::makeReference("itm", "core", 1U, {}, "core/itm"));
+  auto input = testInput(rawPath, config);
+  ASSERT_EQ(input.size(), 65537U);
+  std::filesystem::resize_file(rawPath, 65536U);
+
+  bool sessionCreated = false;
+  const auto script = std::make_shared<OpenCsdSessionTestSupport::SessionScript>();
+  const auto delegate = OpenCsdSessionTestSupport::scriptedFactory(script);
+  OpenCsdItmSessionFactory factory = [&](OpenCsdPacketCollector& collector, OpenCsdErrorController& errors) {
+    sessionCreated = true;
+    return delegate(collector, errors);
+  };
+  CollectingDiagnosticSink diagnostics;
+  FileDecodeJob job(CliOptions{}, std::move(input), diagnostics, std::move(factory));
+  const auto message = captureExceptionMessage([&] { job.run(); });
+  ASSERT_TRUE(message.has_value());
+  EXPECT_EQ(*message, "failed to read input file: " + rawPath.string());
+  EXPECT_FALSE(sessionCreated);
+  EXPECT_FALSE(diagnostics.containsMessage("Incomplete formatter frame at end of file"));
 }
 
 TEST(CtraceUnitTests, testFileDecodeJobConsumesPreflightedHandleAfterPathReplacement)
@@ -897,7 +1240,35 @@ TEST(CtraceUnitTests, testFileDecodeJobConsumesPreflightedHandleAfterPathReplace
   EXPECT_NO_THROW(job.run());
   EXPECT_EQ(diagnostics.failureCount(), 0U);
   EXPECT_EQ(readTestTextFile(temporaryPath.path() / "retained.SWO.csv"),
-            "cycles,stream,type,source,value,pc,address,note\n"
+            "cycles,stream,type,index,value,pc,address,note\n"
             "0,,pcsample,,,0x08001234,,\n"
             "0,,itm,1,0x41,,,\n");
+  const auto* inspection = findDiagnostic(diagnostics, "raw input inspection context");
+  ASSERT_NE(inspection, nullptr);
+  EXPECT_NE(std::find(inspection->context.begin(), inspection->context.end(),
+                      std::make_pair(std::string("input_size"), std::string("13"))), inspection->context.end())
+      << "inspection size must belong to the retained handle, not its replaced path";
+}
+
+TEST(CtraceUnitTests, testFileDecodeJobPreservesSymlinkParentPathForRawInspection)
+{
+  if (!TestPlatform::supports(TestPlatformCapability::PosixPermissions)) {
+    GTEST_SKIP();
+  }
+  const TemporaryTestPath temporaryPath("ctrace-file-decode-inspection-symlink-test");
+  const auto& root = temporaryPath.path();
+  std::filesystem::create_directories(root / "target" / "child");
+  std::filesystem::create_directory_symlink(root / "target" / "child", root / "link");
+  writeTestFile(root / "target" / "capture.SWO.raw", std::string{"\0\0\0\0\0\x80", 6U});
+  const auto selected = root / "link" / ".." / "capture.SWO.raw";
+  CollectingDiagnosticSink diagnostics;
+  FileDecodeJob job(CliOptions{}, testInput(selected), diagnostics);
+  EXPECT_NO_THROW(job.run());
+  const auto* inspection = findDiagnostic(diagnostics, "raw input inspection context");
+  ASSERT_NE(inspection, nullptr);
+  const auto path = std::find_if(inspection->context.begin(), inspection->context.end(),
+                               [](const auto& item) { return item.first == "input_path"; });
+  ASSERT_NE(path, inspection->context.end());
+  EXPECT_TRUE(std::filesystem::equivalent(path->second, root / "target" / "capture.SWO.raw"));
+  EXPECT_EQ(diagnostics.failureCount(), 0U);
 }

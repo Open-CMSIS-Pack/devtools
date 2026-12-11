@@ -162,6 +162,7 @@ RpcArgs::Device RpcDataCollector::FromRteDevice( RteDeviceItem* rteDevice, bool 
   d.subFamily = rteDevice->GetEffectiveAttribute("DsubFamily");
   d.pack = rteDevice->GetPackageID();
   if(bIncludeProperties) {
+    d.ADI = rteDevice->GetAllEffectiveProperties("accessportV2").empty() ? "ADIv5" : "ADIv6";
     string description;
     for(auto descr : rteDevice->GetAllEffectiveProperties("description")) {
       description += descr->GetText() + "\n";

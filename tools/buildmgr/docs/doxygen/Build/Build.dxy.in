@@ -1100,6 +1100,11 @@ HTML_EXTRA_STYLESHEET  = @DOXYGEN_HTML_EXTRA_STYLESHEET@
 
 HTML_EXTRA_FILES       = @DOXYGEN_HTML_EXTRA_FILES@
 
+# The CMSIS stylesheet uses a fixed light palette, so keep the generated HTML
+# in light mode regardless of the browser's color preference.
+
+HTML_COLORSTYLE        = LIGHT
+
 # The HTML_COLORSTYLE_HUE tag controls the color of the HTML output. Doxygen
 # will adjust the colors in the stylesheet and background images according to
 # this color. Hue is specified as an angle on a colorwheel, see

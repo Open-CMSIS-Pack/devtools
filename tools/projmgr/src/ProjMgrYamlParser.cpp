@@ -406,7 +406,8 @@ void ProjMgrYamlParser::ParseInt(const YAML::Node& parent, const string& key, in
 void ProjMgrYamlParser::ParseMapOfStrings(const YAML::Node& parent, const string& key, map<string, string>& value) {
   if (parent[key].IsDefined() && parent[key].IsMap()) {
     for (const auto& item : parent[key]) {
-      value[item.first.as<string>()] = YAML::IsNullString(item.second.as<string>()) ? "" : item.second.as<string>();
+      const auto text = item.second.as<string>();
+      value[item.first.as<string>()] = YAML::IsNullString(text.data(), text.size()) ? "" : text;
     }
   }
 }
@@ -461,7 +462,7 @@ bool ProjMgrYamlParser::ParseDefine(const YAML::Node& defineNode, vector<string>
             if (item.IsMap()) {
           const auto& elements = item.as<map<string, string>>();
           for (auto element : elements) {
-            if (YAML::IsNullString(element.second)) {
+            if (YAML::IsNullString(element.second.data(), element.second.size())) {
               element.second = "";
             }
             success &= ValidateDefineStr(element.second);
@@ -482,6 +483,26 @@ bool ProjMgrYamlParser::ParseDefine(const YAML::Node& defineNode, vector<string>
   return success;
 }
 
+bool ProjMgrYamlParser::ParseWestDefines(const YAML::Node& defineNode, vector<WestDefineItem>& defines) {
+  if (defineNode.IsDefined() && defineNode.IsSequence()) {
+    for (const auto& item : defineNode) {
+      WestDefineItem entry;
+      YAML::Node definition = YAML::Clone(item);
+      if (definition.IsMap()) {
+        ParseVectorOrString(definition, YAML_FORCOMPILER, entry.forCompiler);
+        definition.remove(YAML_FORCOMPILER);
+      }
+      YAML::Node sequence(YAML::NodeType::Sequence);
+      sequence.push_back(definition);
+      if (!ParseDefine(sequence, entry.defines)) {
+        return false;
+      }
+      defines.push_back(entry);
+    }
+  }
+  return true;
+}
+
 void ProjMgrYamlParser::ParseVectorOfStringPairs(const YAML::Node& parent, const string& key, vector<pair<string, string>>& value) {
   if (parent[key].IsDefined() && parent[key].IsSequence()) {
     for (const auto& item : parent[key]) {
@@ -494,7 +515,7 @@ void ProjMgrYamlParser::ParseVectorOfStringPairs(const YAML::Node& parent, const
             // This is a special case used by the CMSIS csolution extension
             // and may involve redefinitions
             if (element.first != "copied-from") {
-              if (YAML::IsNullString(element.second)) {
+              if (YAML::IsNullString(element.second.data(), element.second.size())) {
                 element.second = "";
               }
               value.push_back(element);
@@ -612,16 +633,47 @@ void ProjMgrYamlParser::ParseExecutes(const YAML::Node& parent, const string& fi
   }
 }
 
-void ProjMgrYamlParser::ParseTelnet(const YAML::Node& parent, const std::string& file, std::vector<TelnetItem>& telnet) {
-  if (parent[YAML_TELNET].IsDefined()) {
-    const YAML::Node& telnetNode = parent[YAML_TELNET];
-    for (const auto& telnetEntry : telnetNode) {
-      TelnetItem telnetItem;
-      ParseString(telnetEntry, YAML_MODE, telnetItem.mode);
-      ParseString(telnetEntry, YAML_PORT, telnetItem.port);
-      ParseString(telnetEntry, YAML_FILE, telnetItem.file);
-      ParseString(telnetEntry, YAML_PNAME, telnetItem.pname);
-      telnet.push_back(telnetItem);
+void ProjMgrYamlParser::ParseStdio(const YAML::Node& parent, const std::string& file, std::vector<StdioItem>& stdio) {
+  // The current spelling wins when both it and the legacy alias are present.
+  const auto& stdioNode = parent[YAML_STDIO].IsDefined() ? parent[YAML_STDIO] : parent[YAML_TELNET];
+  if (stdioNode.IsDefined()) {
+    for (const auto& stdioEntry : stdioNode) {
+      StdioItem stdioItem;
+      ParseString(stdioEntry, YAML_MODE, stdioItem.mode);
+      ParseString(stdioEntry, YAML_PORT, stdioItem.port);
+      ParseString(stdioEntry, YAML_FILE, stdioItem.file);
+      ParseString(stdioEntry, YAML_FILE_IN, stdioItem.fileIn);
+      ParseString(stdioEntry, YAML_FILE_OUT, stdioItem.fileOut);
+      ParseString(stdioEntry, YAML_PNAME, stdioItem.pname);
+      stdio.push_back(stdioItem);
+    }
+  }
+}
+
+void ProjMgrYamlParser::ParseRtt(const YAML::Node& parent, const std::string& file, std::vector<RttItem>& rtt) {
+  if (parent[YAML_RTT].IsDefined()) {
+    for (const auto& rttEntry : parent[YAML_RTT]) {
+      RttItem item;
+      ParseCustom(rttEntry, { YAML_CHANNEL }, item.custom);
+      for (const auto& channelEntry : rttEntry[YAML_CHANNEL]) {
+        RttChannelItem channel;
+        ParseString(channelEntry, YAML_FILE_IN, channel.fileIn);
+        ParseString(channelEntry, YAML_FILE_OUT, channel.fileOut);
+        ParseCustom(channelEntry, { YAML_FILE_IN, YAML_FILE_OUT }, channel.custom);
+        item.channels.push_back(channel);
+      }
+      rtt.push_back(item);
+    }
+  }
+}
+
+void ProjMgrYamlParser::ParseTrace(const YAML::Node& parent, const std::string& file, std::vector<TraceItem>& trace) {
+  if (parent[YAML_TRACE].IsDefined()) {
+    for (const auto& traceEntry : parent[YAML_TRACE]) {
+      TraceItem traceItem;
+      ParseString(traceEntry, YAML_FILE, traceItem.file);
+      ParseCustom(traceEntry, { YAML_FILE }, traceItem.custom);
+      trace.push_back(traceItem);
     }
   }
 }
@@ -648,9 +700,11 @@ void ProjMgrYamlParser::ParseDebugger(const YAML::Node& parent, const string& fi
     ParsePortablePath(debuggerNode, file, YAML_DBGCONF, debugger.dbgconf);
     ParseMapOfStrings(debuggerNode, YAML_DEVICE_SETTINGS, debugger.deviceSettings);
     ParseString(debuggerNode, YAML_START_PNAME, debugger.startPname);
-    ParseTelnet(debuggerNode, file, debugger.telnet);
-	ParseSystemView(debuggerNode, file, debugger.systemView);
-    ParseCustom(debuggerNode, { YAML_NAME, YAML_PROTOCOL, YAML_CLOCK, YAML_DBGCONF, YAML_DEVICE_SETTINGS, YAML_START_PNAME, YAML_TELNET, YAML_SYSTEMVIEW }, debugger.custom);
+    ParseStdio(debuggerNode, file, debugger.stdio);
+    ParseRtt(debuggerNode, file, debugger.rtt);
+    ParseTrace(debuggerNode, file, debugger.trace);
+    ParseSystemView(debuggerNode, file, debugger.systemView);
+    ParseCustom(debuggerNode, { YAML_NAME, YAML_PROTOCOL, YAML_CLOCK, YAML_DBGCONF, YAML_DEVICE_SETTINGS, YAML_START_PNAME, YAML_STDIO, YAML_TELNET, YAML_RTT, YAML_TRACE, YAML_SYSTEMVIEW }, debugger.custom);
   }
 }
 
@@ -669,15 +723,15 @@ void ProjMgrYamlParser::ParseDebugDefaults(const YAML::Node& parent, const strin
       ParseString(gdbserverNode, YAML_PORT, defaults.gdbserver.port);
       defaults.gdbserver.active = gdbserverNode[YAML_ACTIVE].IsDefined();
     }
-    if (defaultsNode[YAML_TELNET].IsDefined()) {
-      const YAML::Node& telnetNode = defaultsNode[YAML_TELNET];
-      ParseString(telnetNode, YAML_PORT, defaults.telnet.port);
-      ParseString(telnetNode, YAML_MODE, defaults.telnet.mode);
-      defaults.telnet.active = telnetNode[YAML_ACTIVE].IsDefined();
+    const auto& stdioNode = defaultsNode[YAML_STDIO].IsDefined() ? defaultsNode[YAML_STDIO] : defaultsNode[YAML_TELNET];
+    if (stdioNode.IsDefined()) {
+      ParseString(stdioNode, YAML_PORT, defaults.stdio.port);
+      ParseString(stdioNode, YAML_MODE, defaults.stdio.mode);
+      defaults.stdio.active = stdioNode[YAML_ACTIVE].IsDefined();
     }
     ParseString(defaultsNode, YAML_PROTOCOL, defaults.protocol);
     ParseNumber(defaultsNode, file, YAML_CLOCK, defaults.clock);
-    ParseCustom(defaultsNode, { YAML_GDBSERVER, YAML_TELNET, YAML_SYSTEMVIEW, YAML_PROTOCOL, YAML_CLOCK }, defaults.custom);
+    ParseCustom(defaultsNode, { YAML_GDBSERVER, YAML_STDIO, YAML_TELNET, YAML_SYSTEMVIEW, YAML_PROTOCOL, YAML_CLOCK }, defaults.custom);
   }
 }
 
@@ -902,7 +956,9 @@ bool ProjMgrYamlParser::ParseContexts(const YAML::Node& parent, CsolutionItem& c
         ParseString(westEntry, YAML_PROJECT_ID, west.projectId);
         ParseString(westEntry, YAML_BOARD, west.board);
         ParseString(westEntry, YAML_DEVICE, west.device);
-        ParseDefine(westEntry[YAML_WEST_DEFS], west.westDefs);
+        if (!ParseWestDefines(westEntry[YAML_WEST_DEFS], west.westDefines)) {
+          return false;
+        }
         ParseVectorOrString(westEntry, YAML_WEST_OPT, west.westOpt);
         if (west.projectId.empty()) {
           west.projectId = fs::path(west.app).filename().generic_string();
@@ -917,6 +973,18 @@ bool ProjMgrYamlParser::ParseContexts(const YAML::Node& parent, CsolutionItem& c
         ParseString(cmakeEntry, YAML_GENERATOR, cmake.generator);
         ParseVector(cmakeEntry, YAML_CONFIGURE, cmake.configure);
         ParseString(cmakeEntry, YAML_TARGET, cmake.target);
+        if (const auto& preset = cmakeEntry[YAML_PRESET]; preset.IsDefined()) {
+          if (!preset.IsMap()) {
+            ProjMgrLogger::Get().Error("CMake 'preset' requires both 'configure' and 'build' names", "", csolution.path);
+            return false;
+          }
+          ParseString(preset, YAML_CONFIGURE, cmake.configurePreset);
+          ParseString(preset, YAML_BUILD, cmake.buildPreset);
+          if (cmake.configurePreset.empty() || cmake.buildPreset.empty()) {
+            ProjMgrLogger::Get().Error("CMake 'preset' requires both 'configure' and 'build' names", "", csolution.path);
+            return false;
+          }
+        }
         if (cmakeEntry[YAML_IMAGES].IsDefined()) {
           set<string> imageTypes;
           for (const auto& imageEntry : cmakeEntry[YAML_IMAGES]) {
@@ -1076,7 +1144,7 @@ bool ProjMgrYamlParser::ParseBuildType(const YAML::Node& parent, const string& f
   if (!ParseDefine(parent[YAML_DEFINE_ASM], buildType.definesAsm)) {
     return false;
   }
-  if (!ParseDefine(parent[YAML_WEST_DEFS], buildType.westDefs)) {
+  if (!ParseWestDefines(parent[YAML_WEST_DEFS], buildType.westDefines)) {
     return false;
   }
   ParseVector(parent, YAML_UNDEFINE, buildType.undefines);
@@ -1086,6 +1154,10 @@ bool ProjMgrYamlParser::ParseBuildType(const YAML::Node& parent, const string& f
   ParseVectorOfStringPairs(parent, YAML_VARIABLES, buildType.variables);
 
   std::vector<std::string> contextMap, invalidContexts;
+  if (parent[YAML_CONTEXT_MAP].IsDefined()) {
+    const auto& mark = parent[YAML_CONTEXT_MAP].Mark();
+    ProjMgrLogger::Get().Warn("'context-map' is deprecated", "", file, mark.line + 1, mark.column + 1);
+  }
   ParseVectorOrString(parent, YAML_CONTEXT_MAP, contextMap);
   for (const auto& contextEntry : contextMap) {
     ContextName context;

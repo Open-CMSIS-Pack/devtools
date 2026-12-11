@@ -15,22 +15,46 @@ Fixture provenance and the scenarios covered by each checked-in capture and
 inline-generated formatted input are documented in the
 [test-data README](../data/README.md).
 
+## Multiple input channels
+
+Inline-generated SWO, TB, and named-TB captures share one trace-run configuration
+but carry distinct values and timestamps. Tests verify independent CSV/CTF and
+one shared target XML in every output mode, target selection, batch processing, and
+type/stream filters. A failed channel must not prevent sibling channels or other
+solution sets from completing. Preflight failures preserve existing per-input
+artifacts, but those old CTF bundles do not contribute to the new target XML.
+Legacy target-only CTF directories and per-channel XML files are not deleted.
+
+`GeneratesAllChannelOutputsForAllTargets` runs `--all` without a target or filters
+on two healthy three-channel targets. It checks successful completion and exactly
+six CSV files, six CTF bundles and two target XML files by name and file type;
+output contents are covered by the other tests.
+
+Channel-selection tests cover all output modes, combined filters, missing channels, error isolation and artifact preservation.
+
 ## Decode errors and retained output
 
 The formatted recovery tests verify that a damaged route can resynchronize
 without resetting the formatter or another route. Native decoder error names,
-descriptions, packet types, and bounded byte previews appear in CLI and CSV
-diagnostics. Recoverable errors leave completed CSV/CTF output available while
-the command returns a failing exit status.
+descriptions, packet types, and bounded byte previews appear in verbose CLI
+diagnostics. Normal CLI and CSV notes share compact categories, causes and meaningful counts, without raw positions,
+cycle intervals, native codes or packet payloads. Recoverable errors leave completed CSV/CTF output available
+while the command returns a failing exit status.
 
 `RetainsCsvAndUnfilteredAbortAfterIncompleteFormattedTail` covers a fatal
 end-of-input decode failure after a valid payload. It requires selected CSV
 rows to remain, followed by exactly one input-wide `error` row containing the
-processed-byte count and abort reason, with no cycle timestamp, stream, or
-source. That final row bypasses type and stream filters; the preceding
-route-local error follows those filters. Incomplete CTF and XML output must be
-removed. The cases cover unfiltered output, `--type itm`, and `--stream 2` when
+incomplete-trace indication and compact structured cause when available, with no cycle timestamp, stream, or index.
+Normal CLI shares that text; `--verbose` adds the processed-byte count and detailed reason. That final row bypasses
+type and stream filters;
+the preceding route-local error follows those filters. Incomplete CTF output must be removed
+and excluded from target XML. The cases cover unfiltered output, `--type itm`, and `--stream 2` when
 the input uses route 1.
+
+Verbosity coverage compares normal CLI with `--verbose` / `-v`: compact trace text matches CSV notes, native and raw
+details require verbosity, and technical run information is suppressed normally. Both modes retain actionable errors
+and byte-skip information, the same output content, event selection and exit status. CSV stays compact in either mode;
+CTF retains its structured status representation.
 
 ## Babeltrace consumer gate
 
@@ -75,8 +99,8 @@ analysis requests were repeated until their response status was `COMPLETED`.
 
 ### Single-clock DWT match
 
-The generated `trace-match.ctf` and `trace-match.SWO.traceanalysis.xml` from
-`ConvertsDwtMatchAcrossCsvAndCtf` were registered through:
+The generated CTF and XML from `ConvertsDwtMatchAcrossCsvAndCtf` were registered through the following endpoints.
+Their current output names are `trace-match.SWO.ctf` and `trace-match.traceanalysis.xml`:
 
 ```http
 POST /tsp/api/config/types/org.eclipse.tracecompass.tmf.core.config.xmlsourcetype/configs
@@ -170,3 +194,18 @@ A marker-only capture produced one `PC_SAMPLE_PROHIBITED` table record, no
 companion XML, and no `Processor State` graph. An XML file left from an earlier
 capture was removed. This also prevents empty analyses for other point-only
 or fully filtered captures: Trace Compass rejects an empty `stateProvider`.
+
+### Shared target XML (2026-09-23)
+
+The release build's `CombinesSwoAndTbViewsWithoutMergingReusedStreamIds` fixture
+was accepted in an isolated server instance with one XML and two CTF bundles.
+Both default formats (unformatted SWO and formatted TB) and formatted SWO/TB
+using the same Trace Bus ID `1` and processor name produced exactly one DWT0
+series, with value `42` from 10,000 ns, and one sleep lane from 20,000 ns.
+The sources remained separate; no timestamp rebasing was applied.
+
+Separate imports, renamed traces, and multiple registered target XML files
+also retained source isolation. An XML view for a different capture returned
+no data. The reader retained TSDL quotes in its clock-UUID `hostId`; explicit
+quoted-or-unquoted UUID path alternatives were verified against real analysis
+data. The existing user server was unchanged and the test server was stopped.

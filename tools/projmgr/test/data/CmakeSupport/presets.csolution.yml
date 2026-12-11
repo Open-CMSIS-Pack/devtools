@@ -1,0 +1,35 @@
+solution:
+  packs:
+    - pack: ARM::RteTest_DFP
+
+  target-types:
+    - type: CM0
+      board: RteTest Dummy board
+      target-set:
+        - set:
+          images:
+            - project-context: inferred
+            - project-context: explicit
+
+  projects:
+    - cmake:
+        source: ./cmake/presets
+        project-id: inferred
+        device: :cm0_core0
+        preset:
+          configure: configure-firmware
+          build: build-firmware
+    - cmake:
+        source: ./cmake/presets
+        project-id: explicit
+        device: :cm0_core1
+        preset:
+          configure: configure-in-source
+          build: build-in-source
+        generator: Ninja
+        configure:
+          - -DOPTION=value with spaces
+        target: firmware
+        images:
+          - image: Debug/explicit.elf
+            type: elf
