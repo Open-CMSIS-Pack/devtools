@@ -323,6 +323,7 @@ TEST_F(ProjMgrRpcTests, RpcDeviceInfo) {
 
   auto d1 = responses[1]["result"]["device"];
   EXPECT_EQ(d1["id"], "ARM::RteTest_ARMCM0_Dual");
+  EXPECT_EQ(d1["ADI"], "ADIv5"); // No access port declarations.
   EXPECT_EQ(d1["family"], "RteTest ARM Cortex M");
   EXPECT_EQ(d1["subFamily"], "RteTest ARM Cortex M0");
   EXPECT_EQ(d1["pack"], "ARM::RteTest_DFP@0.2.0");
@@ -347,6 +348,15 @@ TEST_F(ProjMgrRpcTests, RpcDeviceInfo) {
 
   d1 = responses[2]["result"]["device"];
   EXPECT_EQ(d1["id"], "ARM::RteTest_ARMCM0_Dual");
+}
+
+TEST_F(ProjMgrRpcTests, RpcDeviceInfoUsesInheritedAdiV6) {
+  auto requests = CreateLoadRequests("");
+  // This device inherits both access port versions from its subfamily.
+  requests += FormatRequest(2, "GetDeviceInfo", json({{ "id", "ARM::RteTest_ARMCM3"}}));
+  const auto responses = RunRpcMethods(requests);
+  ASSERT_EQ(responses.size(), 2);
+  EXPECT_EQ(responses[1]["result"]["device"]["ADI"], "ADIv6");
 }
 
 TEST_F(ProjMgrRpcTests, RpcBoardListNoPacks) {
