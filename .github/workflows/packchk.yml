@@ -17,6 +17,7 @@ on:
       - 'external/cxxopts.patch'
       - 'external/xerces-c'
       - 'external/xerces-c.patch'
+      - 'external/yaml-cpp.patch'
       - '!**/docs/**/*'
       - '!**/*.md'
   pull_request:
@@ -33,6 +34,7 @@ on:
       - 'external/cxxopts.patch'
       - 'external/xerces-c'
       - 'external/xerces-c.patch'
+      - 'external/yaml-cpp.patch'
       - '!**/docs/**/*'
       - '!**/*.md'
   release:
