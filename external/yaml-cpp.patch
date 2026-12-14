@@ -112,10 +112,34 @@ index 3dbe401..0dd0b17 100644
        _Set(m_nullFmt, value, scope);
        return true;
 diff --git a/src/emitterutils.cpp b/src/emitterutils.cpp
-index 1541e17..f64a2ec 100644
+index 1541e17..c692f5d 100644
 --- a/src/emitterutils.cpp
 +++ b/src/emitterutils.cpp
-@@ -366,7 +366,7 @@ bool WriteDoubleQuotedString(ostream_wrapper& out, const char* str, std::size_t
+@@ -163,6 +163,9 @@ bool IsValidPlainScalar(const char* str, std::size_t size, FlowType::value flowType,
+   // check the start
+   const RegEx& start = (flowType == FlowType::Flow ? Exp::PlainScalarInFlow()
+                                                    : Exp::PlainScalar());
+-  if (!start.Matches(StringCharSource(str, size))) {
++  const bool startsWithDocMarker =
++      size >= 3 && (std::equal(str, str + 3, "---") || std::equal(str, str + 3, "...")) &&
++      (size == 3 || Exp::BlankOrBreak().Matches(str[3]));
++  if (startsWithDocMarker || !start.Matches(StringCharSource(str, size))) {
+     return false;
+   }
+@@ -177,10 +180,10 @@ bool IsValidPlainScalar(const char* str, std::size_t size, FlowType::value flowType,
+   static const RegEx disallowed_flow =
+       Exp::EndScalarInFlow() | (Exp::BlankOrBreak() + Exp::Comment()) |
+       Exp::NotPrintable() | Exp::Utf8_ByteOrderMark() | Exp::Break() |
+-      Exp::Tab() | Exp::Ampersand();
++      Exp::Tab();
+   static const RegEx disallowed_block =
+       Exp::EndScalar() | (Exp::BlankOrBreak() + Exp::Comment()) |
+       Exp::NotPrintable() | Exp::Utf8_ByteOrderMark() | Exp::Break() |
+-      Exp::Tab() | Exp::Ampersand();
++      Exp::Tab();
+   const RegEx& disallowed =
+       flowType == FlowType::Flow ? disallowed_flow : disallowed_block;
+@@ -366,7 +369,7 @@ bool WriteDoubleQuotedString(ostream_wrapper& out, const char* str, std::size_t
  
  bool WriteLiteralString(ostream_wrapper& out, const char* str, std::size_t size,
                          std::size_t indent) {
@@ -134,19 +158,6 @@ index 43a7976..af99fd6 100644
  BadFile::~BadFile() YAML_CPP_NOEXCEPT = default;
 +NonUniqueMapKey::~NonUniqueMapKey() YAML_CPP_NOEXCEPT = default;
  }  // namespace YAML
-diff --git a/src/exp.h b/src/exp.h
-index c8837f0..5db3ee4 100644
---- a/src/exp.h
-+++ b/src/exp.h
-@@ -118,7 +118,7 @@ inline const RegEx& ValueInJSONFlow() {
-   return e;
- }
- inline const RegEx& Ampersand() {
--  static const RegEx e = RegEx('&');
-+  static const RegEx e = BlankOrBreak() + RegEx('&');
-   return e;
- }
- inline const RegEx Comment() {
 diff --git a/src/node_data.cpp b/src/node_data.cpp
 index 6653bc1..dbfb941 100644
 --- a/src/node_data.cpp
