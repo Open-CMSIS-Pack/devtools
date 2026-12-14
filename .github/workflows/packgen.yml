@@ -9,6 +9,7 @@ on:
       - '.github/matrix_includes_packgen.json'
       - 'cmake/**'
       - 'CMakeLists.txt'
+      - 'external/yaml-cpp.patch'
       - 'libs/crossplatform/**'
       - 'libs/rtefsutils/**'
       - 'libs/xmlreader/**'
@@ -29,6 +30,7 @@ on:
       - 'libs/xmltree/**'
       - 'libs/xmltreeslim/**'
       - 'tools/packgen/**'
+      - 'external/yaml-cpp.patch'
       - '!**/*.md'
   release:
     types: [published]
