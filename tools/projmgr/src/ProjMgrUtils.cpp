@@ -81,6 +81,16 @@ static string StripCComments(const string& input) {
   return output;
 }
 
+bool ProjMgrUtils::IncludeSources(const string& buildScope, bool defaultInclude) {
+  if (buildScope == "include") {
+    return true;
+  }
+  if (buildScope == "exclude") {
+    return false;
+  }
+  return defaultInclude;
+}
+
 void ProjMgrUtils::MergeCustomItems(const CustomItem& src, CustomItem& dst) {
   for (const auto& customItem : src.map) {
     const auto& key = customItem.first;

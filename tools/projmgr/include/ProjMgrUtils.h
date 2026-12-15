@@ -134,6 +134,14 @@ protected:
 public:
 
   /**
+   * @brief determine whether to include source files in the build
+   * @param buildScope explicit build scope ("include" or "exclude")
+   * @param defaultInclude fallback when the scope is unset or unrecognized
+   * @return true if source files should be included, false otherwise
+  */
+  static bool IncludeSources(const std::string& buildScope, bool defaultInclude);
+
+  /**
    * @brief read gpdsc file
    * @param path to gpdsc file
    * @param pointer to rte generator model

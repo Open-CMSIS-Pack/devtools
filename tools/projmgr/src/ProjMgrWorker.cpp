@@ -2106,6 +2106,7 @@ bool ProjMgrWorker::ProcessComponents(ContextItem& context) {
           }
           // keep track of used generators
           m_extGenerator->AddUsedGenerator(options, context.name);
+          options.buildScope = item.buildScope;
           context.extGen[options.id] = options;
         }
       }
@@ -3646,6 +3647,17 @@ bool ProjMgrWorker::ProcessLinkerOptions(ContextItem& context, const LinkerItem&
   return true;
 }
 
+// Generator imports can be shared across contexts. Apply the bootstrap scope
+// to the resolved items only, leaving the parsed layer unchanged.
+static const GeneratorOptionsItem* GetLayerGenerator(const ContextItem& context, const string& path) {
+  for (const auto& [id, options] : context.extGen) {
+    if (RteFsUtils::Equivalent(options.name, path)) {
+      return &options;
+    }
+  }
+  return nullptr;
+}
+
 bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun) {
   if (!rerun) {
     // directories
@@ -3707,7 +3719,11 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
     if (!ProcessSequencesRelatives(context, context.controls.clayers[name], clayer->directory)) {
       return false;
     }
+    const auto* generator = GetLayerGenerator(context, clayer->path);
     for (ComponentItem component : clayer->components) {
+      if (generator && component.buildScope.empty()) {
+        component.buildScope = generator->buildScope;
+      }
       if (!ProcessSequencesRelatives(context, component.build, clayer->directory)) {
         return false;
       }
@@ -3928,8 +3944,9 @@ bool ProjMgrWorker::ProcessGroups(ContextItem& context) {
   }
   // Add clayers groups
   for (const auto& [_, clayer] : context.clayers) {
+    const auto* generator = GetLayerGenerator(context, clayer->path);
     for (const auto& group : clayer->groups) {
-      if (!AddGroup(group, context.groups, context, clayer->directory)) {
+      if (!AddGroup(group, context.groups, context, clayer->directory, generator)) {
         return false;
       }
     }
@@ -3937,11 +3954,14 @@ bool ProjMgrWorker::ProcessGroups(ContextItem& context) {
   return true;
 }
 
-bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, ContextItem& context, const string root) {
+bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, ContextItem& context,
+  const string& root, const GeneratorOptionsItem* generator, bool defaultInclude) {
   if (CheckContextFilters(src.type, context) && CheckCompiler(src.forCompiler, context.compiler)) {
+    const auto& scope = generator && src.buildScope.empty() ? generator->buildScope : src.buildScope;
+    const bool includeSources = ProjMgrUtils::IncludeSources(scope, generator ? !context.outputTypes.lib.on : defaultInclude);
     std::vector<GroupNode> groups;
     for (const auto& group : src.groups) {
-      if (!AddGroup(group, groups, context, root)) {
+      if (!AddGroup(group, groups, context, root, nullptr, includeSources)) {
         return false;
       }
     }
@@ -3963,7 +3983,14 @@ bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, Conte
     ProcessSequencesRelatives(context, srcNodeBuild, root);
     UpdateMisc(srcNodeBuild.misc, context.toolchain.name);
 
-    dst.push_back({ src.group, src.forCompiler, files, groups, srcNodeBuild, src.type });
+    // Share the resolved files across build YAML, CPRJ and execute dependencies.
+    const auto fileCount = files.size();
+    if (!includeSources) {
+      files.erase(remove_if(files.begin(), files.end(), [](const FileNode& file) {
+        return RteFile::IsSourceCategory(RteFile::CategoryFromString(file.category));
+      }), files.end());
+    }
+    dst.push_back({ src.group, src.forCompiler, files, groups, srcNodeBuild, src.type, scope, files.size() != fileCount });
   }
   return true;
 }

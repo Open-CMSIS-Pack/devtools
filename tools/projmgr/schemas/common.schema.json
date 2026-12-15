@@ -626,7 +626,7 @@
       "title": "build-scope:",
       "type": "string",
       "enum": [ "include", "exclude" ],
-      "description": "Select build scope.\nDefault: include component source files for executable builds, exclude for library builds."
+      "description": "Select build scope.\nDefault: include component and generator-import source files for executable builds, exclude them for library builds."
     },
     "TargetTypes": {
       "title": "target-types:\nDocumentation: https://open-cmsis-pack.github.io/cmsis-toolbox/YML-Input-Format/#target-types",
@@ -828,6 +828,7 @@
           "type": "string",
           "description": "Name of the source file group."
         },
+        "build-scope": { "$ref": "#/definitions/BuildScope" },
         "add-path": { "$ref": "#/definitions/AddpathsType" },
         "add-path-asm": { "$ref": "#/definitions/AddAsmPathsType" },
         "debug": { "$ref": "#/definitions/DebugType" },
@@ -888,6 +889,7 @@
         "add-path-asm":    { "$ref": "#/definitions/AddAsmPathsType" },
         "del-path":        { "$ref": "#/definitions/DelpathsType" },
         "misc":            { "$ref": "#/definitions/MiscTypes" },
+        "build-scope":     { "$ref": "#/definitions/BuildScope" },
         "groups":          { "$ref": "#/definitions/BuildGroupsType" },
         "files":           { "$ref": "#/definitions/FilesType" }
       },
