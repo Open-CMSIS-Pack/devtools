@@ -6548,6 +6548,8 @@ TEST_F(ProjMgrUnitTests, ExcludedGroupSources) {
   const string project = root + "/project/project.cproject.yml";
   auto input = YAML::LoadFile(project);
   input["project"]["groups"][0]["build-scope"] = "exclude";
+  input["project"]["groups"][0]["files"].push_back(YAML::Load("{file: missing.c}"));
+  input["project"]["groups"][0]["files"].push_back(YAML::Load("{file: $OutDir(project.Release)$/generated.c}"));
   // Release still needs the execute because another group uses one of its outputs.
   input["project"]["groups"].push_back(YAML::Load(
     "{group: shared, for-context: .Release, files: [{file: ./source0.c}]}"));
