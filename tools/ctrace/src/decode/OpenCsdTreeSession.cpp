@@ -147,7 +147,10 @@ void OpenCsdTreeSession::attachDecoderCallbacks(std::uint8_t channel, ITrcTypedB
   auto* component = element->getDecoderHandle();
   OpenCsdSessionValidation::requireObject(component, TraceSetupOperation::FullDecoderComponent);
   auto* packetProcessor = component->getAssocComponent();
-  OpenCsdSessionValidation::requireObject(packetProcessor, TraceSetupOperation::PacketProcessor);
+  if (packetProcessor == nullptr) {
+    // A packet-only decoder handle is itself the packet processor.
+    packetProcessor = component;
+  }
 
   // DecodeTree::createDecoder already attaches the active alternate logger to
   // the full decoder. OpenCSD does not propagate it to the associated packet
@@ -169,6 +172,18 @@ void OpenCsdTreeSession::attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor)
   OpenCsdSessionValidation::requireObject(attachPoint, TraceSetupOperation::RawFrameAttachPoint);
   OpenCsdSessionValidation::requireSuccess(attachPoint->attach(&frameMonitor),
                                            TraceSetupOperation::AttachRawFrameMonitor);
+}
+
+void OpenCsdTreeSession::addTraceIdMemoryAccessor(Fn_MemAccID_CB callback, const void* context)
+{
+  OpenCsdSessionValidation::requireSuccess(m_tree->createMemAccMapper(), TraceSetupOperation::CreateMemoryMapper);
+  // Images already reside in owned memory. OpenCSD's page cache turns a valid
+  // short read at an image boundary into zero bytes; preserve provider lengths.
+  OpenCsdSessionValidation::requireSuccess(m_tree->setMemAccCacheing(false, 0U, 0),
+                                           TraceSetupOperation::AttachMemoryAccessor);
+  OpenCsdSessionValidation::requireSuccess(
+      m_tree->addCallbackIDMemAcc(0U, 0xffffffffU, OCSD_MEM_SPACE_ANY, callback, context),
+      TraceSetupOperation::AttachMemoryAccessor);
 }
 
 ocsd_datapath_resp_t OpenCsdTreeSession::resetDecoder(std::uint8_t channel, ocsd_trc_index_t index)

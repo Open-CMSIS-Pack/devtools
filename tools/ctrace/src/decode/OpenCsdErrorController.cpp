@@ -60,6 +60,11 @@ void OpenCsdErrorController::setCallbackOrderSource(std::function<std::optional<
   m_callbackOrderSource = std::move(callbackOrderSource);
 }
 
+void OpenCsdErrorController::recordError(OpenCsdErrorRecord error)
+{
+  m_callErrors.push_back(std::move(error));
+}
+
 OpenCsdErrorController::Decision OpenCsdErrorController::decide(ocsd_datapath_resp_t response) const
 {
   Decision decision;

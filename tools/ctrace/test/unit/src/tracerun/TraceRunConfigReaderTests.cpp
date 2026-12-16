@@ -19,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 /** @brief Counts source metadata directly from canonical normalized routes. */
@@ -1015,4 +1016,314 @@ TEST(CtraceUnitTests, TraceRunReaderPreservesDisabledSetupFragments)
   EXPECT_TRUE(config.setups[3].disabled);
   EXPECT_EQ(config.setups[3].processorName, std::optional<std::string>("null-disabled"));
   EXPECT_TRUE(config.setups[3].featurePaths.empty());
+}
+
+TEST(CtraceUnitTests, TraceRunReaderRetainsUnconsumedProcessorIdentitiesForEtmBinding)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-setup-identity-test");
+  for (const auto* unconsumed : {"", "      future-trace: {ignored: [invalid]}\n",
+                                 "      data: invalid-but-unreferenced\n"}) {
+    for (const bool namedImage : {false, true}) {
+      SCOPED_TRACE(unconsumed);
+      SCOPED_TRACE(namedImage);
+      const auto config = file.read(std::string(R"yml(ctrace-run:
+  trace-format: formatted
+  ctrace-setup:
+    - pname: CM4
+      instructions:
+    - pname: CM7
+)yml") + unconsumed + R"yml(  ctrace-caps:
+    - pname: CM4
+      core: CM4
+      regs:
+        - {name: ETMv3_ETMIDR, value: 0x4114f250}
+        - {name: ETMv3_ETMCCER, value: 0x18541800}
+  ctrace-images:
+    - file: InstructionTrace.axf
+      type: elf
+)yml" + (namedImage ? "      pname: CM4\n" : "") + R"yml(  ctrace-refs:
+    - ref: instructions
+      type: etmv3
+      stream: 0x22
+      regs: [{name: ETMv3_ETMCR, value: 0x810}]
+)yml");
+      ASSERT_EQ(config.setups.size(), 2U);
+      const auto& unused = config.setups.back();
+      EXPECT_EQ(unused.processorName, std::optional<std::string>("CM7"));
+      EXPECT_EQ(unused.ordinal, 1U);
+      EXPECT_TRUE(unused.featurePaths.empty());
+      EXPECT_TRUE(unused.data.empty());
+      EXPECT_FALSE(unused.dataError.has_value());
+      EXPECT_FALSE(unused.itm.has_value());
+      EXPECT_FALSE(unused.timestamps.has_value());
+      const auto error = captureExceptionMessage([&] { (void)CtraceRunMeta::fromConfig(config); });
+      ASSERT_TRUE(error.has_value());
+      const auto node = namedImage ? "ctrace-refs" : "ctrace-images";
+      EXPECT_NE(error->find(std::string("'") + node + "' requires explicit 'pname'"), std::string::npos) << *error;
+    }
+  }
+}
+
+TEST(CtraceUnitTests, TraceRunReaderRetainsSetupIdentitiesForCapabilitiesOrImagesWithoutEtmRefs)
+{
+  TraceRunFixture file("ctrace-run-reader-inventory-setup-identity-test");
+  for (const auto* metadata : {"  ctrace-caps: [{core: CM4, regs: []}]\n",
+                               "  ctrace-images: [{file: InstructionTrace.axf, type: elf}]\n"}) {
+    SCOPED_TRACE(metadata);
+    const auto config = file.read(std::string(R"yml(ctrace-run:
+  ctrace-setup: [{pname: CM4}, {pname: CM7}]
+  ctrace-refs: []
+)yml") + metadata);
+    ASSERT_EQ(config.setups.size(), 2U);
+    const auto error = captureExceptionMessage([&] { (void)CtraceRunMeta::fromConfig(config); });
+    ASSERT_TRUE(error.has_value());
+    EXPECT_NE(error->find("requires explicit 'pname' in a multi-processor trace run"), std::string::npos) << *error;
+  }
+}
+
+TEST(CtraceUnitTests, TraceRunReaderMatchesInstructionConditionsToTheirParentSetup)
+{
+  TraceRunFixture file("ctrace-run-reader-instruction-condition-setup-test");
+  const auto config = file.read(R"yml(ctrace-run:
+  trace-format: formatted
+  ctrace-setup:
+    - pname: core
+      instructions:
+        start: [{pc: 0x1000}]
+        stop: [{pc: 0x2000}]
+  ctrace-refs:
+    - {ref: core/instructions:start#0, pname: core, type: dwt, stream: 1, index: 0}
+    - {ref: core/instructions:stop#0, pname: core, type: dwt, stream: 1, index: 1}
+)yml");
+  ASSERT_EQ(config.setups.size(), 1U);
+  EXPECT_EQ(config.setups.front().featurePaths, (std::vector<std::string>{"core/instructions"}));
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 1U);
+  EXPECT_EQ(meta.routes().front().processorName, std::optional<std::string>("core"));
+  EXPECT_EQ(sourceCount(meta), 2U);
+}
+
+TEST(CtraceUnitTests, TraceRunReaderRetainsCapabilitiesImagesAndOrderedMaskedWrites)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-metadata-test");
+  const auto config = file.read(R"yml(ctrace-run:
+  trace-format: formatted
+  ctrace-caps:
+    - pname: CM7
+      core: CM7
+      regs:
+        - {name: ETMv4_TRCIDR0, value: 0x080006e1}
+        - {name: ETMv4_TRCIDR1, value: 0x4100f401}
+        - {name: ETMv4_TRCIDR2, value: 4}
+        - {name: ETMv4_TRCIDR8, value: 1}
+        - {name: ETMv4_TRCIDR9, value: 0}
+        - {name: ETMv4_TRCIDR10, value: 0}
+        - {name: ETMv4_TRCIDR11, value: 0}
+        - {name: ETMv4_TRCIDR12, value: 0}
+        - {name: ETMv4_TRCIDR13, value: 0}
+    - pname: CM4
+      core: CM4
+      regs:
+        - {name: ETMv3_ETMIDR, value: 0x4114f250}
+        - {name: ETMv3_ETMCCER, value: 0x18541800}
+  ctrace-disable:
+    - pname: CM7
+      regs:
+        - {name: ETMv4_TRCCONFIGR, value: 0}
+  ctrace-images:
+    - {pname: CM7, file: absent/Bootloader.axf, type: elf}
+    - {pname: CM7, file: ../Firmware.elf, type: elf}
+    - {pname: CM4, file: absent/Firmware.hex, type: hex}
+  ctrace-refs:
+    - ref: CM7/instructions
+      type: etmv4
+      pname: CM7
+      stream: 0x12
+      regs:
+        - {name: ETMv4_TRCCONFIGR, value: 1, mask: 0x00000001}
+        - {name: ETMv4_TRCCONFIGR, value: 0x1000, mask: 0x00001000}
+    - ref: CM4/instructions
+      type: etmv3
+      pname: CM4
+      stream: 0x22
+      regs:
+        - {name: ETMv3_ETMCR, value: 0x810}
+)yml");
+  ASSERT_EQ(config.capabilities.size(), 2U);
+  EXPECT_EQ(config.capabilities[0].core, "CM7");
+  EXPECT_EQ(config.capabilities[0].processorName, std::optional<std::string>("CM7"));
+  ASSERT_EQ(config.capabilities[0].registers.size(), 9U);
+  EXPECT_EQ(config.capabilities[0].registers[0].name, "ETMv4_TRCIDR0");
+  EXPECT_EQ(config.capabilities[0].registers[0].value, 0x080006e1U);
+  EXPECT_EQ(config.capabilities[1].core, "CM4");
+  ASSERT_EQ(config.disableRegisters.size(), 1U);
+  EXPECT_EQ(config.disableRegisters[0].processorName, std::optional<std::string>("CM7"));
+  ASSERT_EQ(config.disableRegisters[0].registers.size(), 1U);
+  EXPECT_EQ(config.disableRegisters[0].registers[0].value, 0U);
+  EXPECT_EQ(config.disableRegisters[0].registers[0].mask, 0xffffffffU);
+  ASSERT_EQ(config.references.size(), 2U);
+  EXPECT_EQ(config.references[0].type, "etmv4");
+  EXPECT_EQ(config.references[1].type, "etmv3");
+  ASSERT_EQ(config.references[0].registers.size(), 2U);
+  EXPECT_EQ(config.references[0].registers[0].mask, 1U);
+  EXPECT_EQ(config.references[0].registers[1].value, 0x1000U);
+  EXPECT_EQ(config.references[0].registers[1].mask, 0x1000U);
+  EXPECT_GT(config.references[0].registers[1].line, config.references[0].registers[0].line);
+  ASSERT_EQ(config.images.size(), 3U);
+  EXPECT_EQ(config.images[0].file, "absent/Bootloader.axf");
+  EXPECT_EQ(config.images[1].file, "../Firmware.elf");
+  EXPECT_EQ(config.images[0].processorName, config.images[1].processorName);
+  EXPECT_EQ(config.images[2].type, "hex");
+}
+
+TEST(CtraceUnitTests, TraceRunReaderAcceptsUnnamedSingleProcessorEtmMetadata)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-unnamed-test");
+  const auto config = file.read(R"yml(ctrace-run:
+  ctrace-disable:
+  ctrace-caps:
+    - core: CM4
+      regs:
+        - {name: ETMv3_ETMIDR, value: 0x4114f250}
+        - {name: ETMv3_ETMCCER, value: 0x18541800}
+  ctrace-images:
+    - {file: InstructionTrace.axf, type: elf}
+  ctrace-refs:
+    - ref: instructions
+      type: etmv3
+      stream: 0x22
+      regs:
+        - {name: ETMv3_ETMCR, value: 0x810}
+)yml");
+  EXPECT_TRUE(config.disableRegisters.empty());
+  ASSERT_EQ(config.capabilities.size(), 1U);
+  EXPECT_FALSE(config.capabilities.front().processorName.has_value());
+  ASSERT_EQ(config.images.size(), 1U);
+  EXPECT_FALSE(config.images.front().processorName.has_value());
+  ASSERT_EQ(config.references.size(), 1U);
+  EXPECT_FALSE(config.references.front().processorName.has_value());
+  EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-disable: []\n  ctrace-refs: []\n").disableRegisters.empty());
+  EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-refs: []\n").disableRegisters.empty());
+}
+
+TEST(CtraceUnitTests, TraceRunReaderRetainsStartStopAndTraceHaltSelectors)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-selectors-test");
+  const auto config = file.read(R"yml(ctrace-run:
+  ctrace-refs:
+    - {ref: instructions:start#0, type: dwt, index: [0, 1]}
+    - ref: instructions:start#0
+      type: etmv3
+      stream: 1
+      packet: [I_SYNC, I_SYNC_CYCLE]
+      index: 1
+      regs:
+        - {name: ETMv3_ETMTESSEICR, value: 1, mask: 1}
+    - ref: instructions:stop#0
+      type: etmv3
+      stream: 1
+      regs:
+        - {name: ETMv3_ETMTESSEICR, value: 0x20000, mask: 0x20000}
+    - ref: tracehalt#0
+      type: etmv4
+      stream: 2
+      packet: I_EVENT
+      index: [0, 1]
+      label: capture stop
+      warning: [limited, experimental]
+    - ref: tracehalt#0
+      type: trigger
+      label: sink stop
+      regs:
+        - {name: ETMv4_TRCEVENTCTL1R, value: 0x800, mask: 0x800}
+)yml");
+  ASSERT_EQ(config.references.size(), 5U);
+  EXPECT_EQ(config.references[0].indices, (std::vector<std::uint32_t>{0U, 1U}));
+  EXPECT_EQ(config.references[1].packets, (std::vector<std::string>{"I_SYNC", "I_SYNC_CYCLE"}));
+  EXPECT_EQ(config.references[1].indices, (std::vector<std::uint32_t>{1U}));
+  EXPECT_TRUE(config.references[2].packets.empty());
+  EXPECT_EQ(config.references[1].stream, config.references[2].stream);
+  EXPECT_EQ(config.references[3].packets, (std::vector<std::string>{"I_EVENT"}));
+  EXPECT_EQ(config.references[3].indices, (std::vector<std::uint32_t>{0U, 1U}));
+  EXPECT_EQ(config.references[3].warning, (std::vector<std::string>{"limited", "experimental"}));
+  EXPECT_EQ(config.references[3].label, std::optional<std::string>("capture stop"));
+  EXPECT_FALSE(config.references[4].stream.has_value());
+  EXPECT_EQ(config.references[4].label, std::optional<std::string>("sink stop"));
+  ASSERT_EQ(config.references[4].registers.size(), 1U);
+  EXPECT_EQ(config.references[4].registers[0].mask, 0x800U);
+}
+
+TEST(CtraceUnitTests, TraceRunReaderValidatesCapabilityAndRegisterFieldShapes)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-register-errors-test");
+  const std::vector<std::pair<std::string, std::string>> invalid{
+      {"  ctrace-caps: {}\n", "'ctrace-caps' must be an array"},
+      {"  ctrace-caps: [null]\n", "each 'ctrace-caps' entry must be a map"},
+      {"  ctrace-caps: [{regs: []}]\n", "missing required nonempty 'core'"},
+      {"  ctrace-caps: [{core: '', regs: []}]\n", "missing required nonempty 'core'"},
+      {"  ctrace-caps: [{core: CM4}]\n", "'regs' must be an array"},
+      {"  ctrace-caps: [{core: CM4, regs: {}}]\n", "'regs' must be an array"},
+      {"  ctrace-caps: [{core: CM4, regs: [null]}]\n", "each 'regs' entry must be a map"},
+      {"  ctrace-caps: [{core: CM4, regs: [{value: 0}]}]\n", "missing required nonempty 'name'"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR}]}]\n", "'regs.value' must be a scalar unsigned integer"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR, value: []}]}]\n", "'regs.value' must be a scalar unsigned integer"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR, value: 0x100000000}]}]\n", "unsigned integer in range"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR, value: -1}]}]\n", "unsigned integer in range"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR, value: 0, mask: 1}]}]\n", "must not declare 'mask'"},
+      {"  ctrace-caps: [{core: CM4, regs: [{name: ETMv3_ETMIDR, value: 0, mask: null}]}]\n", "must not declare 'mask'"},
+      {"  ctrace-disable: {}\n", "'ctrace-disable' must be an array"},
+      {"  ctrace-disable: [null]\n", "each 'ctrace-disable' entry must be a map"},
+      {"  ctrace-disable: [{pname: CM4}]\n", "'regs' must be an array"},
+      {"  ctrace-disable: [{regs: [{name: ETMv3_ETMCR, value: 0, mask: null}]}]\n", "'regs.mask' must be a scalar unsigned integer"},
+      {"  ctrace-disable: [{regs: [{name: ETMv3_ETMCR, value: 0, mask: 0x100000000}]}]\n", "unsigned integer in range"},
+  };
+  for (const auto& [metadata, expected] : invalid) {
+    expectReadError(file, "ctrace-run:\n" + metadata + "  ctrace-refs: []\n", expected);
+  }
+  const auto config = file.read(R"yml(ctrace-run:
+  ctrace-caps:
+    - core: CM7
+      regs: [{name: ETMv4_TRCIDR12, value: 0xffffffff}]
+  ctrace-disable:
+    - regs: [{name: ETMv4_TRCCONFIGR, value: 0, mask: 0}]
+  ctrace-refs: []
+)yml");
+  EXPECT_EQ(config.capabilities[0].registers[0].value, 0xffffffffU);
+  EXPECT_EQ(config.disableRegisters[0].registers[0].mask, 0U);
+}
+
+TEST(CtraceUnitTests, TraceRunReaderValidatesFlatImageInventory)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-image-validation-test");
+  const std::vector<std::pair<std::string, std::string>> invalid{
+      {"null", "'ctrace-images' must be an array"},
+      {"[null]", "each 'ctrace-images' entry must be a map"},
+      {"[{type: elf}]", "missing required nonempty 'file'"},
+      {"[{file: '', type: elf}]", "missing required nonempty 'file'"},
+      {"[{file: x.axf}]", "missing required nonempty 'type'"},
+      {"[{file: x.bin, type: bin}]", "unsupported instruction image type 'bin'"},
+      {"[{file: x.axf, type: elf, pname: []}]", "'pname' must be a scalar string"},
+  };
+  for (const auto& [images, expected] : invalid) {
+    expectReadError(file, "ctrace-run:\n  ctrace-images: " + images + "\n  ctrace-refs: []\n", expected);
+  }
+}
+
+TEST(CtraceUnitTests, TraceRunReaderValidatesEtmStreamAndPacketSelectors)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-selector-errors-test");
+  const auto document = [](const std::string& fields) {
+    return "ctrace-run:\n  ctrace-refs:\n    - ref: instructions\n      type: etmv4\n" + fields;
+  };
+  expectReadError(file, document(""), "ETM references require 'stream'");
+  expectReadError(file, document("      stream: null\n"), "ETM references require 'stream'");
+  expectReadError(file, document("      stream: []\n"), "'stream' must be a scalar unsigned integer");
+  for (const auto packet : {"{}", "[]", "''", "[null]", "['']", "[I_EVENT, {}]"}) {
+    EXPECT_FALSE(file.error(document(std::string("      stream: 18\n      packet: ") + packet + "\n")).empty());
+  }
+  expectReadError(file, "ctrace-run:\n  ctrace-refs: [{ref: itm, type: itm, index: 0, packet: I_EVENT}]\n",
+                  "'packet' selectors require type 'etmv3' or 'etmv4'");
+  expectReadError(file, document("      stream: 18\n      index: [0, -1]\n"), "unsigned integer in range");
+  expectReadError(file, document("      stream: 18\n      regs: [{name: ETMv4_TRCCONFIGR, value: 0, mask: []}]\n"),
+                  "'regs.mask' must be a scalar unsigned integer");
 }

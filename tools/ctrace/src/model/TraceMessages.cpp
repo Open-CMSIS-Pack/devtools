@@ -67,9 +67,10 @@ std::string render(const TraceAddressPayload& message, TraceMessageStyle style)
 
 std::string render(const TraceRecovery& message, TraceMessageStyle style)
 {
-  constexpr std::array<MessageId, 4U> ids{{
+  constexpr std::array<MessageId, 6U> ids{{
       MessageId::TraceRecoveryGeneric, MessageId::TraceRecoveryConsumed,
       MessageId::TraceRecoveryResumed, MessageId::TraceRecoveryUnresolved,
+      MessageId::EtmRecoveryResumed, MessageId::EtmRecoveryUnresolved,
   }};
   const auto id = selectMessage(message.kind, ids);
   if (message.kind == TraceRecoveryKind::Generic) {
@@ -77,6 +78,12 @@ std::string render(const TraceRecovery& message, TraceMessageStyle style)
   }
   if (message.kind == TraceRecoveryKind::Consumed) {
     return formatMessage(id, style, {message.byteCount});
+  }
+  if (message.kind == TraceRecoveryKind::EtmResumed) {
+    return formatMessage(id, style, {message.startOffset, message.endOffset});
+  }
+  if (message.kind == TraceRecoveryKind::EtmUnresolved) {
+    return formatMessage(id, style, {message.startOffset});
   }
   return formatMessage(id, style, {message.startOffset, message.endOffset, message.byteCount});
 }
@@ -171,7 +178,7 @@ std::string render(const TraceInvalidFormattedChunk&, TraceMessageStyle style)
 
 MessageId setupMessageId(TraceSetupOperation operation)
 {
-  constexpr std::array<MessageId, 25U> ids{{
+  constexpr std::array<MessageId, 27U> ids{{
       MessageId::TraceSetupAlreadyActive,
       MessageId::TraceSetupUnsupportedSource,
       MessageId::TraceSetupMissingCreator,
@@ -196,7 +203,9 @@ MessageId setupMessageId(TraceSetupOperation operation)
       MessageId::TraceSetupMissingSession,
       MessageId::TraceSetupEmptyFormattedRoutes,
       MessageId::TraceSetupInvalidFormattedRoute,
-      MessageId::TraceSetupDuplicateFormattedRoute
+      MessageId::TraceSetupDuplicateFormattedRoute,
+      MessageId::TraceSetupCreateMemoryMapper,
+      MessageId::TraceSetupAttachMemoryAccessor
   }};
   return selectMessage(operation, ids);
 }

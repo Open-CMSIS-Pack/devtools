@@ -251,6 +251,159 @@ static void requireSequence(const std::string& path, const Node& element, const 
   }
 }
 
+/** @brief Reads neutral ETM metadata without accessing declared image files. */
+class TraceRunEtmReader final {
+public:
+  /** @brief Reads read-only capability metadata without selecting a decoder profile. */
+  static std::vector<TraceRunCapabilities> capabilities(const std::string& path, const Node& root)
+  {
+    const auto node = childNode(root, "ctrace-caps");
+    if (!node) {
+      return {};
+    }
+    requireSequence(path, node, "ctrace-caps");
+    std::vector<TraceRunCapabilities> result;
+    for (const auto& item : node) {
+      requireMap(path, item, "ctrace-caps");
+      TraceRunCapabilities capability;
+      capability.processorName = processorNameAttribute(path, item);
+      capability.core = requiredScalar(path, item, "core");
+      capability.registers = registers(path, item, true, true);
+      capability.line = lineNumber(item);
+      result.push_back(std::move(capability));
+    }
+    return result;
+  }
+
+  /** @brief Retains disable writes in their declared order; a childless node has no writes. */
+  static std::vector<TraceRunRegisterGroup> disableRegisters(const std::string& path, const Node& root)
+  {
+    const auto node = childNode(root, "ctrace-disable");
+    if (!node || node.IsNull()) {
+      return {};
+    }
+    requireSequence(path, node, "ctrace-disable");
+    std::vector<TraceRunRegisterGroup> result;
+    for (const auto& item : node) {
+      requireMap(path, item, "ctrace-disable");
+      TraceRunRegisterGroup group;
+      group.processorName = processorNameAttribute(path, item);
+      group.registers = registers(path, item, true, false);
+      group.line = lineNumber(item);
+      result.push_back(std::move(group));
+    }
+    return result;
+  }
+
+  /** @brief Reads unsigned register values and optional write masks without applying them. */
+  static std::vector<TraceRunRegister> registers(const std::string& path, const Node& owner,
+                                                bool required, bool readOnly)
+  {
+    const auto regs = childNode(owner, "regs");
+    if (!regs && !required) {
+      return {};
+    }
+    requireSequence(path, regs ? regs : owner, "regs");
+    std::vector<TraceRunRegister> result;
+    for (const auto& item : regs) {
+      requireMap(path, item, "regs");
+      TraceRunRegister reg;
+      reg.name = requiredScalar(path, item, "name");
+      reg.value = registerValue(path, item, "value");
+      reg.line = lineNumber(item);
+      const auto mask = childNode(item, "mask");
+      if (mask) {
+        if (readOnly) {
+          fail(path, mask, formatMessage(MessageId::TraceRunReadOnlyMaskForbidden));
+        }
+        reg.mask = registerValue(path, item, "mask");
+      }
+      result.push_back(std::move(reg));
+    }
+    return result;
+  }
+
+  /** @brief Retains the flat image inventory without opening files. */
+  static std::vector<TraceCodeImage> images(const std::string& path, const Node& root)
+  {
+    const auto node = childNode(root, "ctrace-images");
+    if (!node) {
+      return {};
+    }
+    requireSequence(path, node, "ctrace-images");
+    std::vector<TraceCodeImage> result;
+    for (const auto& item : node) {
+      requireMap(path, item, "ctrace-images");
+      TraceCodeImage image;
+      image.processorName = processorNameAttribute(path, item);
+      image.file = requiredScalar(path, item, "file");
+      image.type = requiredScalar(path, item, "type");
+      image.line = lineNumber(item);
+      if (image.type != "elf" && image.type != "hex") {
+        fail(path, childNode(item, "type"),
+             formatMessage(MessageId::TraceRunImageTypeUnsupported, MessageStyle::Detailed, {image.type}));
+      }
+      result.push_back(std::move(image));
+    }
+    return result;
+  }
+
+  /** @brief Reads protocol packet selectors as one name or a nonempty list of names. */
+  static std::vector<std::string> packets(const std::string& path, const Node& reference)
+  {
+    const auto node = childNode(reference, "packet");
+    if (!node || node.IsNull()) {
+      return {};
+    }
+    if (node.IsScalar() && !node.Scalar().empty()) {
+      return {node.Scalar()};
+    }
+    if (!node.IsSequence() || node.size() == 0U) {
+      fail(path, node, configFieldMessage("packet", ConfigFieldProblem::StringOrList));
+    }
+    std::vector<std::string> result;
+    for (const auto& item : node) {
+      if (!item.IsScalar() || item.Scalar().empty()) {
+        fail(path, item, configFieldMessage("packet", ConfigFieldProblem::StringEntry));
+      }
+      result.push_back(item.Scalar());
+    }
+    return result;
+  }
+
+private:
+  /** @brief Requires a mapping entry in a metadata list. */
+  static void requireMap(const std::string& path, const Node& node, const std::string_view name)
+  {
+    if (!node.IsMap()) {
+      fail(path, node, configFieldMessage(name, ConfigFieldProblem::MapEntry));
+    }
+  }
+
+  /** @brief Reads a required nonempty scalar field. */
+  static std::string requiredScalar(const std::string& path, const Node& node, const std::string_view name)
+  {
+    const auto value = childNode(node, name);
+    if (!value || !value.IsScalar() || value.Scalar().empty()) {
+      fail(path, value ? value : node,
+           formatMessage(MessageId::TraceRunRequiredScalar, MessageStyle::Detailed, {name}));
+    }
+    return value.Scalar();
+  }
+
+  /** @brief Reads one unsigned 32-bit register field, rejecting omitted or null values. */
+  static std::uint32_t registerValue(const std::string& path, const Node& node, const std::string_view name)
+  {
+    const auto value = childNode(node, name);
+    const auto field = std::string("regs.") + std::string(name);
+    if (!value || !value.IsScalar()) {
+      fail(path, value ? value : node, configFieldMessage(field, ConfigFieldProblem::ScalarUnsigned));
+    }
+    return static_cast<std::uint32_t>(unsignedValue(
+        path, value, field, value.Scalar(), std::numeric_limits<std::uint32_t>::max()));
+  }
+};
+
 /** @brief Locates and validates the root trace-run mapping. */
 static Node traceRunRoot(const std::string& path, const Node& document)
 {
@@ -287,7 +440,7 @@ static std::optional<TraceRunFormat> parseTraceFormat(const std::string& path, c
   fail(path, node, formatMessage(MessageId::TraceFormatInvalid));
 }
 
-/** @brief Parses scalar or sequence ITM channel or DWT comparator indices from one reference. */
+/** @brief Parses scalar or sequence channel, comparator or ETM selectors from one reference. */
 static std::vector<std::uint32_t> parseIndices(const std::string& path, const Node& reference)
 {
   const auto indexNode = childNode(reference, "index");
@@ -402,7 +555,15 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
 
   reference.processorName = processorNameAttribute(path, element);
   reference.stream = parseStream();
-  if (TraceRunSchema::supportsSource(reference.type)) {
+  if (TraceRunSchema::isEtmType(reference.type)) {
+    if (!reference.stream.has_value()) {
+      fail(path, element, formatMessage(MessageId::EtmStreamRequired));
+    }
+    reference.packets = TraceRunEtmReader::packets(path, element);
+    reference.indices = parseIndices(path, element);
+  } else if (reference.type == "trigger") {
+    reference.indices = parseIndices(path, element);
+  } else if (TraceRunSchema::supportsSource(reference.type)) {
     try {
       reference.indices = parseIndices(path, element);
     } catch (const std::runtime_error&) {
@@ -411,7 +572,14 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
       }
     }
   }
+  if (!TraceRunSchema::isEtmType(reference.type) && childNode(element, "packet")) {
+    fail(path, childNode(element, "packet"), formatMessage(MessageId::TraceRunPacketUnsupportedType));
+  }
+  reference.registers = TraceRunEtmReader::registers(path, element, false, false);
   if (!TraceRunSchema::isUsableReference(reference)) {
+    if (reference.type == "trigger") {
+      reference.label = optionalAttribute(element, "label");
+    }
     return reference;
   }
   if (reference.type == "dwt") {
@@ -631,7 +799,8 @@ static bool hasRelevantSetupContent(const Node& element, const std::vector<Trace
     }
     return referencePath == featurePath ||
            (referencePath.size() > featurePath.size() && referencePath.substr(0U, featurePath.size()) == featurePath &&
-            (referencePath[featurePath.size()] == '/' || referencePath[featurePath.size()] == '#'));
+            (referencePath[featurePath.size()] == '/' || referencePath[featurePath.size()] == '#' ||
+             referencePath[featurePath.size()] == ':'));
   };
   return std::any_of(featurePaths.begin(), featurePaths.end(), [&](const std::string& featurePath) {
     return std::any_of(references.begin(), references.end(), [&](const TraceRunReference& reference) {
@@ -658,7 +827,8 @@ static TraceRunSetup parseSetup(const std::string& path, const Node& element,
 
 /** @brief Parses all trace setups referenced by relevant routes. */
 static std::vector<TraceRunSetup> parseSetups(const std::string& path, const Node& root,
-                                              const std::vector<TraceRunReference>& references)
+                                              const std::vector<TraceRunReference>& references,
+                                              bool preserveProcessorIdentity)
 {
   const auto setupNode = childNode(root, "ctrace-setup");
   if (!setupNode || setupNode.IsNull()) {
@@ -691,6 +861,15 @@ static std::vector<TraceRunSetup> parseSetups(const std::string& path, const Nod
       continue;
     }
     if (!hasRelevantSetupContent(item, references)) {
+      if (preserveProcessorIdentity) {
+        // Unconsumed features still identify processors in the generated system.
+        // Retain that identity without validating their unrelated settings.
+        TraceRunSetup setup;
+        setup.line = lineNumber(item);
+        setup.ordinal = currentOrdinal;
+        setup.processorName = processorNameAttribute(path, item);
+        setups.push_back(std::move(setup));
+      }
       continue;
     }
     auto setup = parseSetup(path, item, references, currentOrdinal);
@@ -723,7 +902,14 @@ TraceRunConfig YmlTraceRunConfigReader::read(const std::string& path) const
   TraceRunConfig config;
   config.path = path;
   config.traceFormat = parseTraceFormat(path, root);
+  config.capabilities = TraceRunEtmReader::capabilities(path, root);
+  config.disableRegisters = TraceRunEtmReader::disableRegisters(path, root);
+  config.images = TraceRunEtmReader::images(path, root);
   config.references = parseReferences(path, root);
-  config.setups = parseSetups(path, root, config.references);
+  const bool preserveProcessorIdentity = !config.capabilities.empty() || !config.images.empty() ||
+      std::any_of(config.references.begin(), config.references.end(), [](const TraceRunReference& reference) {
+        return TraceRunSchema::isEtmType(reference.type);
+      });
+  config.setups = parseSetups(path, root, config.references, preserveProcessorIdentity);
   return config;
 }

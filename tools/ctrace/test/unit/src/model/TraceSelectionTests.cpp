@@ -116,3 +116,20 @@ TEST(CtraceUnitTests, testTraceSelectionTreatsPcSampleMarkersAsSamplesNotErrors)
     EXPECT_FALSE(traceEventSelectedForOutput(marker, TraceSelection{{"error"}, {7U}}));
   }
 }
+
+TEST(CtraceUnitTests, testTraceSelectionKeepsEtmProtocolsSeparateFromExceptionAndItmTypes)
+{
+  EtmTraceEvent record;
+  record.packet = "exception";
+  record.exception = 16U;
+  auto event = onStream(TraceEvent{record}, 34U);
+  EXPECT_EQ(traceEventType(event), TraceEventType::Etmv3);
+  EXPECT_TRUE(traceEventSelectedForOutput(event, TraceSelection{{"etmv3"}, {34U}}));
+  EXPECT_FALSE(traceEventSelectedForOutput(event, TraceSelection{{"exception", "itm"}, {34U}}));
+  EXPECT_FALSE(traceEventSelectedForOutput(event, TraceSelection{{"etmv4"}, {34U}}));
+  EXPECT_FALSE(traceEventSelectedForOutput(event, TraceSelection{{"etmv3"}, {18U}}));
+  std::get<EtmTraceEvent>(event.payload).core = EtmCore::CortexM7;
+  EXPECT_EQ(traceEventType(event), TraceEventType::Etmv4);
+  EXPECT_TRUE(traceEventSelectedForOutput(event, TraceSelection{{"etmv3", "etmv4"}, {34U}}));
+  EXPECT_FALSE(parseTraceEventType("ETMv4").has_value());
+}

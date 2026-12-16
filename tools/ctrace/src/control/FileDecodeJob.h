@@ -10,6 +10,7 @@
 
 #include "CliOptions.h"
 #include "DiagnosticSink.h"
+#include "EtmTraceDecoder.h"
 #include "OpenCsdItmDecoder.h"
 #include "TraceRunDiscovery.h"
 #include "ctf/CtfMetadataModel.h"
@@ -47,6 +48,9 @@ public:
   std::optional<CtfMetadataModel> run();
 
 private:
+  /** @brief Loads only selected image formats before output startup, once per processor. */
+  std::vector<EtmDecodeSource> prepareEtmSources() const;
+
   CliOptions m_options;
   TraceRunInputDescriptor m_input;
   DiagnosticSink& m_diagnostics;

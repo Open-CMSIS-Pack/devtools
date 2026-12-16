@@ -95,6 +95,12 @@ static std::optional<TraceEventType> typeFor(const TraceIssueEvent&)
   return TraceEventType::Error;
 }
 
+/** @brief Exposes both qualified ETM protocol families through their public selectors. */
+static std::optional<TraceEventType> typeFor(const EtmTraceEvent& event)
+{
+  return event.core == EtmCore::CortexM4 ? TraceEventType::Etmv3 : TraceEventType::Etmv4;
+}
+
 std::string_view traceEventTypeName(TraceEventType type)
 {
   const auto index = static_cast<std::size_t>(type);

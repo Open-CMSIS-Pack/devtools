@@ -45,6 +45,7 @@ target_link_libraries(ctrace PRIVATE
 if(COVERAGE AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   set(CTRACE_COVERAGE_TARGETS
     ctrace-model
+    ctrace-image
     ctrace-cli
     ctrace-trace-run
     ctrace-diagnostics

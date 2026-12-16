@@ -24,9 +24,11 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -146,6 +148,9 @@ struct SessionScript {
   std::map<std::uint8_t, std::uint32_t> routeResetCalls;
   std::vector<std::uint8_t> routeResetOrder;
   std::vector<ocsd_trc_index_t> routeResetIndexes;
+  std::function<bool(const OpenCsdErrorRecord&)> recoverableError;
+  std::function<bool(const OpenCsdErrorRecord&)> sourceEndError;
+  std::set<std::uint8_t> ownedRecoveryChannels;
 };
 
 /** @brief Implements a deterministic OpenCSD session for decoder unit tests. */
@@ -190,6 +195,25 @@ public:
     auto step = found == m_script->routeResets.end() ? SessionStep{} : take(found->second, SessionStep{});
     apply(step, index);
     return step.response;
+  }
+
+  /** @brief Lets a protocol owner qualify recovery independently of the generic ITM error codes. */
+  bool isRecoverableError(const OpenCsdErrorRecord& error) const noexcept override
+  {
+    return m_script->recoverableError ? m_script->recoverableError(error)
+                                     : OpenCsdItmSessionInterface::isRecoverableError(error);
+  }
+
+  /** @brief Simulates an explicitly qualified terminal failure of one source. */
+  bool isSourceEndError(const OpenCsdErrorRecord& error) const noexcept override
+  {
+    return m_script->sourceEndError && m_script->sourceEndError(error);
+  }
+
+  /** @brief Simulates a protocol whose synchronization is not published through the ITM collector. */
+  bool ownsRouteRecovery(std::uint8_t channel) const noexcept override
+  {
+    return m_script->ownedRecoveryChannels.count(channel) != 0U;
   }
 
   /** @brief Applies the next scripted end-of-trace response. */

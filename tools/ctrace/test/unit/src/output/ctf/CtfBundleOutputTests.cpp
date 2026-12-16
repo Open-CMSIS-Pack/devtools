@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -114,6 +115,58 @@ static std::uint8_t readFirstCtfDwtValueTag(const std::filesystem::path& streamP
   const auto records = readCtfRecords(streamPath);
   const auto& record = requireFirstCtfRecord(records, CtfSchema::EventId::DwtValue, "expected CTF DWT event missing");
   return record.payload[2U];
+}
+
+TEST(CtraceUnitTests, testCtfBundlePlanForwardsTypeExcludedEtmRoutesAndKeepsItm)
+{
+  const TemporaryTestPath root("ctrace-ctf-plan-excluded-etm-test");
+  root.createDirectory();
+  for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
+    TraceRunConfig config;
+    config.path = "capture.ctrace-run.yml";
+    config.traceFormat = TraceRunFormat::Formatted;
+    config.setups = {TraceRunTestSupport::makeTimestampSetup("cpu", 400000000U)};
+    config.references = {TraceRunTestSupport::makeReference("itm", "cpu", 3U, {1U}, "cpu/itm")};
+    const bool m4 = core == EtmCore::CortexM4;
+    auto etm = TraceRunTestSupport::makeReference(m4 ? "etmv3" : "etmv4", "cpu", 18U, {}, "cpu/instructions");
+    TraceRunCapabilities capabilities;
+    capabilities.processorName = "cpu";
+    capabilities.core = m4 ? "CM4" : "CM7";
+    capabilities.registers = m4
+        ? std::vector<TraceRunRegister>{{"ETMv3_ETMIDR", 0U}, {"ETMv3_ETMCCER", 0U}}
+        : std::vector<TraceRunRegister>{{"ETMv4_TRCIDR0", 0U}, {"ETMv4_TRCIDR1", 0U}, {"ETMv4_TRCIDR2", 0U},
+                                         {"ETMv4_TRCIDR8", 0U}, {"ETMv4_TRCIDR9", 0U}, {"ETMv4_TRCIDR10", 0U},
+                                         {"ETMv4_TRCIDR11", 0U}, {"ETMv4_TRCIDR12", 0U}, {"ETMv4_TRCIDR13", 0U}};
+    config.capabilities.push_back(std::move(capabilities));
+    etm.registers = {{m4 ? "ETMv3_ETMCR" : "ETMv4_TRCCONFIGR", 0U}};
+    config.references.push_back(std::move(etm));
+    const auto meta = CtraceRunMeta::fromConfig(config);
+    CollectingDiagnosticSink diagnostics;
+    const auto capture = core == EtmCore::CortexM4 ? "m4.TB.raw" : "m7.TB.raw";
+    auto plan = planTraceOutputs({false, true, {{"itm", "error"}, {}}}, root.path() / capture, meta, diagnostics);
+    ASSERT_TRUE(plan.ctf.has_value());
+    EXPECT_TRUE(diagnostics.events().empty());
+    ASSERT_EQ(plan.ctf->routes.size(), 1U);
+    ASSERT_EQ(plan.ctf->excludedEtmRoutes.size(), 1U);
+    const auto itmRoute = plan.ctf->routes.front();
+    const auto etmRoute = plan.ctf->excludedEtmRoutes.front();
+    EXPECT_EQ(etmRoute.traceBusId, 18U);
+    const auto directory = plan.ctf->outputDirectory;
+    CtfBundleOutput output(std::move(*plan.ctf));
+    output.start();
+    EtmTraceEvent instruction;
+    instruction.core = core;
+    instruction.packet = "INSTRUCTION";
+    output.writeEvent(onRoute(TraceEvent{instruction}, etmRoute));
+    output.writeEvent(onRoute(issuePacket(TraceIssueCode::OpenCsdDecodeError), etmRoute));
+    output.writeEvent(onRoute(softwarePacket(1U, 1U, 0x5aU), itmRoute));
+    output.stop();
+    const auto records = readCtfRecords(directory / "stream_3", CtfStreamWriter::EventContextLayout::RouteLabeled);
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(requireFirstCtfRecord(records, CtfSchema::EventId::Itm, "Selected ITM sample missing").traceBusId, 3U);
+    EXPECT_FALSE(std::filesystem::exists(directory / "stream_18"));
+    EXPECT_EQ(readTestTextFile(directory / "metadata").find("stream_id = 18"), std::string::npos);
+  }
 }
 
 TEST(CtraceUnitTests, testCtfBundleOutputExceptionContext)

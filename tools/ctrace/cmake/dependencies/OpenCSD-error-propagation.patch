@@ -1,0 +1,134 @@
+diff --git a/decoder/include/common/ocsd_dcd_mngr.h b/decoder/include/common/ocsd_dcd_mngr.h
+--- a/decoder/include/common/ocsd_dcd_mngr.h
++++ b/decoder/include/common/ocsd_dcd_mngr.h
+@@ -36,6 +36,7 @@
+ #define ARM_OCSD_DCD_MNGR_H_INCLUDED
+ 
+ #include <new>
++#include <memory>
+ 
+ #include "opencsd/ocsd_if_types.h"
+ #include "common/ocsd_dcd_mngr_i.h"
+@@ -97,14 +98,20 @@
+ template <class P, class Pt, class Pc>
+ ocsd_err_t  DecoderMngrBase<P,Pt,Pc>::createDecoder(const int create_flags, const int instID, const CSConfig *pConfig,  TraceComponent **ppTrcComp)
+ {
+-    TraceComponent *pkt_proc = 0;
+-    TraceComponent *pkt_dcd = 0;
++    std::unique_ptr<TraceComponent> pkt_proc;
++    std::unique_ptr<TraceComponent> pkt_dcd;
++    ocsd_err_t err;
+     bool bUseInstID =  (create_flags & OCSD_CREATE_FLG_INST_ID) != 0;
+     bool bDecoder = (create_flags & OCSD_CREATE_FLG_FULL_DECODER) != 0;
+     bool bUnConfigured = (pConfig == 0);
+ 
+     const Pc *pConf = dynamic_cast< const Pc * >(pConfig);
+ 
++    // Publish a component only after all configuration and attachment succeeds.
++    if(!ppTrcComp)
++        return OCSD_ERR_INVALID_PARAM_VAL;
++    *ppTrcComp = 0;
++
+     // check inputs valid... 
+     if((pConf == 0) && !bUnConfigured)
+         return OCSD_ERR_INVALID_PARAM_TYPE;
+@@ -113,7 +120,7 @@
+         return OCSD_ERR_INVALID_PARAM_VAL;
+ 
+     // always need a packet processor
+-    pkt_proc = createPktProc(bUseInstID, instID);
++    pkt_proc.reset(createPktProc(bUseInstID, instID));
+     if(!pkt_proc)
+         return OCSD_ERR_MEM;
+ 
+@@ -121,20 +128,18 @@
+     pkt_proc->setComponentOpMode(create_flags & (OCSD_OPFLG_COMP_MODE_MASK | OCSD_OPFLG_PKTPROC_COMMON));
+ 
+     // set the configuration
+-    TrcPktProcBase<P,Pt,Pc> *pProcBase = dynamic_cast< TrcPktProcBase<P,Pt,Pc> *>(pkt_proc);       
++    TrcPktProcBase<P,Pt,Pc> *pProcBase = dynamic_cast< TrcPktProcBase<P,Pt,Pc> *>(pkt_proc.get());       
+     if(pProcBase == 0)
+         return OCSD_ERR_INVALID_PARAM_TYPE;
+ 
+-    if(!bUnConfigured)
+-        pProcBase->setProtocolConfig(pConf);
+-
+-    *ppTrcComp = pkt_proc;
++    if(!bUnConfigured && ((err = pProcBase->setProtocolConfig(pConf)) != OCSD_OK))
++        return err;
+ 
+     // may need a packet decoder
+     if(bDecoder)
+     {
+         // create the decoder
+-        pkt_dcd = createPktDecode(bUseInstID, instID);
++        pkt_dcd.reset(createPktDecode(bUseInstID, instID));
+         if(!pkt_dcd)
+             return OCSD_ERR_MEM;
+ 
+@@ -142,23 +147,23 @@
+         pkt_dcd->setComponentOpMode(create_flags & (OCSD_OPFLG_COMP_MODE_MASK | OCSD_OPFLG_PKTDEC_COMMON));
+ 
+         // get the decoder base
+-        TrcPktDecodeBase<P,Pc> *pBase = dynamic_cast< TrcPktDecodeBase<P,Pc> *>(pkt_dcd);       
++        TrcPktDecodeBase<P,Pc> *pBase = dynamic_cast< TrcPktDecodeBase<P,Pc> *>(pkt_dcd.get());       
+         if(pBase == 0)
+             return OCSD_ERR_INVALID_PARAM_TYPE;
+ 
+-        if(!bUnConfigured)
+-            pBase->setProtocolConfig(pConf);
+-
+-        // associate decoder with packet processor
+-        // -> this means a TraceComponent with an associated component is a packet decoder.
+-        //    the associated component is the connected packet processor.
+-        pkt_dcd->setAssocComponent(pkt_proc);
+-
+-        // connect packet processor and decoder
+-        pProcBase->getPacketOutAttachPt()->attach(pBase);
+-
+-        *ppTrcComp = pkt_dcd;
+-    }
++        if(!bUnConfigured && ((err = pBase->setProtocolConfig(pConf)) != OCSD_OK))
++            return err;
++
++        // connect packet processor and decoder before transferring ownership.
++        if((err = pProcBase->getPacketOutAttachPt()->attach(pBase)) != OCSD_OK)
++            return err;
++
++        // A decoder's associated component is its owned packet processor.
++        pkt_dcd->setAssocComponent(pkt_proc.release());
++        *ppTrcComp = pkt_dcd.release();
++    }
++    else
++        *ppTrcComp = pkt_proc.release();
+     return OCSD_OK;
+ }
+ 
+diff --git a/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp b/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
+--- a/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
++++ b/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
+@@ -618,7 +618,14 @@
+                 if(atoms.numAtoms())
+                 {
+                     m_code_follower.setISA(isa);
+-                    m_code_follower.followSingleAtom(m_IAddr,atoms.getCurrAtomVal());
++                    const ocsd_err_t err = m_code_follower.followSingleAtom(m_IAddr,atoms.getCurrAtomVal());
++                    // A missing image address is represented by ADDR_NACC below.
++                    // Other interface or decode failures must not emit an unfinished range.
++                    if((err != OCSD_OK) && !((err == OCSD_ERR_MEM_NACC) && m_code_follower.isNacc()))
++                    {
++                        resp = OCSD_RESP_FATAL_INVALID_DATA;
++                        throw ocsdError(OCSD_ERR_SEV_ERROR,err,m_index_curr_pkt,m_CSID,"Error processing atom packet.");
++                    }
+ 
+                     // valid code range
+                     if(m_code_follower.hasRange())
+@@ -636,7 +643,7 @@
+                     }
+ 
+                     // next address has new ISA?
+-                    if(m_code_follower.ISAChanged())
++                    if((err == OCSD_OK) && m_code_follower.ISAChanged())
+                         isa = m_code_follower.nextISA();
+                     
+                     // there is a nacc

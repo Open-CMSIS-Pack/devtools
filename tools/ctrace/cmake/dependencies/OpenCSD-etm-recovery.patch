@@ -1,0 +1,151 @@
+diff --git a/decoder/include/opencsd/etmv4/trc_pkt_decode_etmv4i.h b/decoder/include/opencsd/etmv4/trc_pkt_decode_etmv4i.h
+--- a/decoder/include/opencsd/etmv4/trc_pkt_decode_etmv4i.h
++++ b/decoder/include/opencsd/etmv4/trc_pkt_decode_etmv4i.h
+@@ -165,7 +165,7 @@
+     inline const bool WPFound(WP_res_t res) const { return (res == WP_FOUND); };
+     inline const bool WPNacc(WP_res_t res) const { return (res == WP_NACC); };
+ 
+-    ocsd_err_t returnStackPop();  // pop return stack and update instruction address.
++    ocsd_err_t returnStackPop(const ocsd_trc_index_t index);  // pop return stack and update instruction address.
+ 
+     void setElemTraceRange(OcsdTraceElement& elemIn, const instr_range_t& addr_range, const bool executed, ocsd_trc_index_t index);
+     void setElemTraceRangeInstr(OcsdTraceElement& elemIn, const instr_range_t& addr_range,
+diff --git a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+--- a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
++++ b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+@@ -68,6 +68,7 @@
+ {
+     ocsd_datapath_resp_t resp = OCSD_RESP_CONT;
+     m_bytesProcessed = 0;
++    bool packet_error = false;
+ 
+     while( ( (m_bytesProcessed < dataBlockSize) ||
+              ((m_bytesProcessed == dataBlockSize) && (m_process_state == SEND_PKT)) )
+@@ -93,7 +94,14 @@
+                 break;
+ 
+             case SEND_PKT:
+-                resp =  outputPacket();
++                {
++                    const bool bad_packet = packet_error || isBadPacket();
++                    resp = outputPacket();
++                    if(bad_packet && (m_interface->getComponentOpMode() & OCSD_OPFLG_PKTPROC_ERR_BAD_PKTS) &&
++                       OCSD_DATA_RESP_IS_CONT(resp))
++                        resp = OCSD_RESP_FATAL_INVALID_DATA;
++                    packet_error = false;
++                }
+                 break;
+             }
+         }
+@@ -106,4 +114,5 @@
+-                // send invalid packets up the pipe to let the next stage decide what to do.
++                packet_error = true;
++                // Send the packet to monitors before stopping on ERR_BAD_PKTS.
+                 m_process_state = SEND_PKT; 
+             }
+             else
+diff --git a/decoder/source/etmv4/trc_pkt_proc_etmv4i.cpp b/decoder/source/etmv4/trc_pkt_proc_etmv4i.cpp
+--- a/decoder/source/etmv4/trc_pkt_proc_etmv4i.cpp
++++ b/decoder/source/etmv4/trc_pkt_proc_etmv4i.cpp
+@@ -92,6 +92,7 @@
+     m_trcIn.init(dataBlockSize, pDataBlock, &m_currPacketData);
+     m_blockIndex = index;
+     bool done = false;
++    bool packet_error = false;
+     uint8_t nextByte;
+ 
+     do
+@@ -131,9 +132,16 @@
+                     break;
+ 
+                 case SEND_PKT:
+-                    resp = outputPacket();
+-                    InitPacketState();
+-                    m_process_state = PROC_HDR;
++                    {
++                        const bool bad_packet = packet_error || isBadPacket();
++                        resp = outputPacket();
++                        if(bad_packet && (getComponentOpMode() & OCSD_OPFLG_PKTPROC_ERR_BAD_PKTS) &&
++                           OCSD_DATA_RESP_IS_CONT(resp))
++                            resp = OCSD_RESP_FATAL_INVALID_DATA;
++                        packet_error = false;
++                        InitPacketState();
++                        m_process_state = PROC_HDR;
++                    }
+                     break;
+ 
+                 case SEND_UNSYNCED:
+@@ -156,7 +164,8 @@
+             if( (err.getErrorCode() == OCSD_ERR_BAD_PACKET_SEQ) ||
+                 (err.getErrorCode() == OCSD_ERR_INVALID_PCKT_HDR))
+             {
+-                // send invalid packets up the pipe to let the next stage decide what to do.
++                // Preserve the error independently of the packet status and stop only after monitoring.
++                packet_error = true;
+                 if (err.getErrorCode() == OCSD_ERR_INVALID_PCKT_HDR)
+                     statsAddBadHdrCount(1);
+                 else
+@@ -194,7 +203,14 @@
+     // if we have a partial packet then send to attached sinks
+     if(m_currPacketData.size() != 0)
+     {
+-        m_curr_packet.updateErrType(ETM4_PKT_I_INCOMPLETE_EOT);
++        if(m_is_sync)
++            m_curr_packet.updateErrType(ETM4_PKT_I_INCOMPLETE_EOT);
++        else
++        {
++            // Bytes awaiting A-Sync are not a truncated synchronized packet.
++            m_curr_packet.initStartState();
++            m_curr_packet.type = ETM4_PKT_I_NOTSYNC;
++        }
+         resp = outputPacket();
+         InitPacketState();
+     }
+diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp
+--- a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp
++++ b/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp
+@@ -787,7 +787,7 @@
+     ocsd_err_t err = OCSD_OK;
+     bool bPopElem = true;       // do we remove the element from the stack (multi atom elements may need to stay!)
+     int num_commit_req = m_elem_res.P0_commit;
+-    ocsd_trc_index_t err_idx = 0;
++    ocsd_trc_index_t err_idx = m_index_curr_pkt;
+     TrcStackElem *pElem = 0;    // stacked element pointer
+     bool contextFlush = false;
+ 
+@@ -875,7 +875,7 @@
+                         ocsd_atm_val atom = pAtomElem->commitOldest();
+ 
+                         // check if prev atom was indirect branch - may need address from return stack
+-                        if ((err = returnStackPop()) != OCSD_OK)
++                        if ((err = returnStackPop(pAtomElem->getRootIndex())) != OCSD_OK)
+                             break;
+ 
+                         // if address and context do instruction trace follower.
+@@ -973,7 +973,7 @@
+ 
+ // called if a P0 address element might be needed - look on return stack
+ // error return if RS inactive or overflow
+-ocsd_err_t TrcPktDecodeEtmV4I::returnStackPop()
++ocsd_err_t TrcPktDecodeEtmV4I::returnStackPop(const ocsd_trc_index_t index)
+ {
+     ocsd_err_t err = OCSD_OK;
+     ocsd_isa nextISA;
+@@ -988,7 +988,7 @@
+         if (m_return_stack.overflow())
+         {
+             err = OCSD_ERR_RET_STACK_OVERFLOW;
+-            err = handlePacketSeqErr(err, OCSD_BAD_TRC_INDEX, "Trace Return Stack Overflow.");
++            err = handlePacketSeqErr(err, index, "Trace Return Stack Overflow.");
+         }
+         else
+         {
+@@ -1597,7 +1597,7 @@
+             {
+                 // could have been an indirect branch earlier
+                 // test if we need an address and try to get it from the return stack.
+-                err = returnStackPop();
++                err = returnStackPop(excep_pkt_index);
+                 if (err)
+                     return err;
+             }

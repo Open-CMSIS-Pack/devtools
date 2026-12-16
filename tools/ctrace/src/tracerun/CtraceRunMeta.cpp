@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <optional>
 #include <set>
@@ -50,7 +51,9 @@ static bool isProcessorScopedFeature(const std::string_view type, const std::str
     return leaf == "itm" || leaf == "timestamps";
   }
   if (type == "dwt") {
-    return leaf == "timestamps" || leaf == "synchronization" || hasDecimalSuffix(leaf, "data#");
+    return leaf == "timestamps" || leaf == "synchronization" || hasDecimalSuffix(leaf, "data#") ||
+           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
+           hasDecimalSuffix(leaf, "tracehalt#");
   }
   if (type == "exception") {
     return leaf == "exceptions";
@@ -63,6 +66,11 @@ static bool isProcessorScopedFeature(const std::string_view type, const std::str
   }
   if (type == "overflow") {
     return leaf == "overflow";
+  }
+  if (TraceRunSchema::isEtmType(type) || type == "trigger") {
+    return leaf == "instructions" || leaf == "timesync" || leaf == "timestamps" ||
+           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
+           hasDecimalSuffix(leaf, "tracehalt#");
   }
   return type == "global_ts" && leaf == "timesync";
 }
@@ -522,10 +530,13 @@ static CtraceRunSourceMeta sourceMeta(const TraceRunConfig& config, const TraceR
 {
   CtraceRunSourceMeta meta;
   meta.type = reference.type;
+  meta.ref = reference.ref;
+  meta.packets = reference.packets;
+  meta.indices = reference.indices;
   meta.processorName = processorIdentity.canonicalReferenceName(reference);
   auto boundReference = reference;
   boundReference.processorName = meta.processorName;
-  const auto dataSetup = reference.type == "dwt"
+  const auto dataSetup = reference.type == "dwt" && reference.dataSetupIndex.has_value()
                              ? referencedDataSetup(config, boundReference, *reference.dataSetupIndex)
                              : std::optional<TraceRunDataSetup>{};
   meta.source = source;
@@ -695,7 +706,9 @@ static bool isFormattedRouteFallback(const TraceRunReference& reference)
     if (leaf == "timestamps" || leaf == "synchronization") {
       return true;
     }
-    return reference.dataSetupIndex.has_value() && hasDecimalSuffix(leaf, "data#");
+    return (reference.dataSetupIndex.has_value() && hasDecimalSuffix(leaf, "data#")) ||
+           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
+           hasDecimalSuffix(leaf, "tracehalt#");
   }
   return isNamedFormattedRouteFallback(reference.type, leaf);
 }
@@ -793,7 +806,8 @@ static bool setupContainsReference(const TraceRunSetup& setup, const TraceRunRef
   const auto matchesFeaturePath = [](const std::string_view setupPath, const std::string_view referencePath) {
     return setupPath == referencePath ||
            (referencePath.size() > setupPath.size() && referencePath.substr(0U, setupPath.size()) == setupPath &&
-            (referencePath[setupPath.size()] == '/' || referencePath[setupPath.size()] == '#'));
+            (referencePath[setupPath.size()] == '/' || referencePath[setupPath.size()] == '#' ||
+             referencePath[setupPath.size()] == ':'));
   };
   if (std::any_of(setup.featurePaths.begin(), setup.featurePaths.end(),
                   [&](const std::string& featurePath) { return matchesFeaturePath(featurePath, referencePath); })) {
@@ -849,6 +863,9 @@ static void validateDisabledReferences(const TraceRunConfig& config)
 /** @brief Validates all routing-relevant fields retained from one formatted reference. */
 static void validateFormattedReference(const TraceRunConfig& config, const TraceRunReference& reference)
 {
+  if (TraceRunSchema::isEtmType(reference.type)) {
+    return; // Validated separately from the ITM feature and index contracts.
+  }
   if (referenceLeaf(reference.ref) == "itm" && !hasProcessorItmPath(reference)) {
     throw std::runtime_error(
         configError(config, reference.line, formatMessage(MessageId::ItmAnchorPathRequired)));
@@ -905,6 +922,10 @@ static CtraceRunRoute& mergeFormattedRoute(const TraceRunConfig& config, const T
   const auto traceBusId = static_cast<std::uint8_t>(*reference.stream);
   auto [found, inserted] = routes.emplace(traceBusId, CtraceRunRoute{});
   auto& route = found->second;
+  if (route.etmDecoder.has_value()) {
+    throw std::runtime_error(configError(
+        config, reference.line, formatMessage(MessageId::EtmSourceConflict, MessageStyle::Detailed, {traceBusId})));
+  }
   if (inserted) {
     route.processorName = processorName;
   } else if (route.processorName.has_value() && processorName.has_value() && route.processorName != processorName) {
@@ -932,6 +953,9 @@ public:
   /** @brief Applies compatible active setup fragments to one normalized route. */
   void applySetup(CtraceRunRoute& route) const
   {
+    if (route.etmDecoder.has_value()) {
+      return;
+    }
     bool enableMaskConflict = false;
     std::optional<std::uint64_t> clockHz;
     std::optional<std::string> clockError;
@@ -1045,16 +1069,34 @@ static std::optional<std::uint8_t> streamlessRouteId(
     const std::optional<std::string>& processorName, const std::map<std::uint8_t, CtraceRunRoute>& states,
     const std::map<std::string, std::uint8_t>& boundRoutes)
 {
+  const auto singleItmRoute = [&]() -> const CtraceRunRoute* {
+    const CtraceRunRoute* match = nullptr;
+    for (const auto& [traceBusId, route] : states) {
+      if (route.etmDecoder.has_value()) {
+        continue;
+      }
+      if (match != nullptr) {
+        return nullptr;
+      }
+      match = &route;
+    }
+    return match;
+  }();
   if (processorName.has_value()) {
     const auto bound = boundRoutes.find(*processorName);
     if (bound != boundRoutes.end()) {
       return bound->second;
     }
-    if (states.size() != 1U || states.begin()->second.processorName.has_value()) {
+    if (singleItmRoute == nullptr || singleItmRoute->processorName.has_value()) {
       return std::nullopt;
     }
   }
-  return states.size() == 1U ? std::optional<std::uint8_t>(states.begin()->first) : std::nullopt;
+  for (const auto& [traceBusId, route] : states) {
+    if (&route == singleItmRoute) {
+      return traceBusId;
+    }
+  }
+  return std::nullopt;
 }
 
 /** @brief Applies processor evidence from a streamless reference to its unique formatted route. */
@@ -1075,6 +1117,289 @@ struct FormattedRouteBindings {
   std::map<std::uint8_t, CtraceRunRoute> routes;
   std::map<std::string, std::uint8_t> processorRoutes;
   std::vector<std::optional<std::uint8_t>> referenceRoutes;
+};
+
+/** @brief Normalizes generated ETM metadata independently of ITM source configuration. */
+class EtmRouteMetadata final {
+public:
+  /** @brief Resolves processor bindings and validates both parsed and programmatic metadata. */
+  static TraceRunConfig normalize(TraceRunConfig config)
+  {
+    bool hasEtm = false;
+    for (const auto& reference : config.references) {
+      hasEtm = hasEtm || TraceRunSchema::isEtmType(reference.type);
+      if (reference.type == "trigger" && reference.stream.has_value()) {
+        fail(config, reference.line, MessageId::TraceRunTriggerStreamForbidden);
+      }
+    }
+    if (hasEtm || !config.capabilities.empty() || !config.images.empty()) {
+      normalizeProcessors(config);
+    }
+    std::set<std::optional<std::string>> capabilityProcessors;
+    for (const auto& caps : config.capabilities) {
+      if (!capabilityProcessors.insert(caps.processorName).second) {
+        fail(config, caps.line, MessageId::EtmCapabilitiesDuplicate, {caps.processorName.value_or("<unnamed>")});
+      }
+      requireText(config, caps.line, caps.core, "core");
+      std::set<std::string> names;
+      for (const auto& reg : caps.registers) {
+        requireText(config, reg.line, reg.name, "name");
+        if (reg.name == "ETMv3_ETMCR" || reg.name == "ETMv4_TRCCONFIGR" ||
+            reg.name == "ETMv3_ETMTRACEIDR" || reg.name == "ETMv4_TRCTRACEIDR") {
+          fail(config, reg.line, MessageId::EtmRegisterNotCapability, {reg.name});
+        }
+        if (!names.insert(reg.name).second) {
+          fail(config, reg.line, MessageId::EtmRegisterDuplicate, {reg.name});
+        }
+        if (reg.mask != 0xffffffffU) {
+          fail(config, reg.line, MessageId::TraceRunReadOnlyMaskForbidden);
+        }
+      }
+    }
+    for (const auto& image : config.images) {
+      requireText(config, image.line, image.file, "file");
+      if (image.type != "elf" && image.type != "hex") {
+        fail(config, image.line, MessageId::TraceRunImageTypeUnsupported, {image.type});
+      }
+    }
+    for (const auto& group : config.disableRegisters) {
+      validateWrites(config, group.registers);
+    }
+    for (const auto& reference : config.references) {
+      validateWrites(config, reference.registers);
+      if (!reference.packets.empty() && !TraceRunSchema::isEtmType(reference.type)) {
+        fail(config, reference.line, MessageId::TraceRunPacketUnsupportedType);
+      }
+      if (TraceRunSchema::isEtmType(reference.type)) {
+        validateReference(config, reference);
+      }
+    }
+    return config;
+  }
+
+  /** @brief Merges references sharing one processor, ETM protocol and ATB stream. */
+  static void registerRoutes(const TraceRunConfig& config, FormattedRouteBindings& bindings)
+  {
+    std::map<std::optional<std::string>, std::uint32_t> processorStreams;
+    for (const auto& reference : config.references) {
+      if (!TraceRunSchema::isEtmType(reference.type)) {
+        continue;
+      }
+      const auto [processor, newProcessor] = processorStreams.emplace(reference.processorName, *reference.stream);
+      if (!newProcessor && processor->second != *reference.stream) {
+        fail(config, reference.line, MessageId::EtmProcessorStreamConflict,
+             {reference.processorName.value_or("<unnamed>")});
+      }
+    }
+    for (const auto& reference : config.references) {
+      if (!TraceRunSchema::isEtmType(reference.type)) {
+        continue;
+      }
+      const auto decoder = decoderConfig(config, reference);
+      const auto traceBusId = static_cast<std::uint8_t>(*reference.stream);
+      auto [found, inserted] = bindings.routes.emplace(traceBusId, CtraceRunRoute{});
+      auto& route = found->second;
+      if (!inserted && (!route.etmDecoder.has_value() || route.processorName != reference.processorName ||
+                        route.etmDecoder->core != decoder.core)) {
+        fail(config, reference.line, MessageId::EtmSourceConflict, {std::to_string(traceBusId)});
+      }
+      route.processorName = reference.processorName;
+      route.etmDecoder = decoder;
+    }
+  }
+
+private:
+  /** @brief Retains a known-bit mask while applying ordered hardware writes. */
+  struct RegisterValue {
+    std::uint32_t value = 0U;
+    std::uint32_t known = 0U;
+  };
+
+  [[noreturn]] static void fail(const TraceRunConfig& config, std::size_t line, MessageId message,
+                                std::initializer_list<MessageArgument> arguments = {})
+  {
+    throw std::runtime_error(configError(config, line, formatMessage(message, MessageStyle::Detailed, arguments)));
+  }
+
+  static void requireText(const TraceRunConfig& config, std::size_t line, const std::string& value,
+                          std::string_view field)
+  {
+    if (value.empty()) {
+      fail(config, line, MessageId::TraceRunRequiredScalar, {field});
+    }
+  }
+
+  static void validateWrites(const TraceRunConfig& config, const std::vector<TraceRunRegister>& registers)
+  {
+    for (const auto& reg : registers) {
+      requireText(config, reg.line, reg.name, "name");
+      if (reg.name == "ETMv3_ETMIDR" || reg.name == "ETMv3_ETMCCER" ||
+          hasDecimalSuffix(reg.name, "ETMv4_TRCIDR")) {
+        fail(config, reg.line, MessageId::EtmRegisterReadOnly, {reg.name});
+      }
+    }
+  }
+
+  /** @brief Counts all declared processors, including inactive setup and image-only processors. */
+  static void normalizeProcessors(TraceRunConfig& config)
+  {
+    std::set<std::string> names;
+    const auto collect = [&](const std::optional<std::string>& candidate) {
+      if (const auto name = TraceRunSchema::normalizedProcessorName(candidate); name.has_value()) {
+        names.insert(*name);
+      }
+    };
+    for (const auto& setup : config.setups) {
+      collect(setup.processorName);
+    }
+    for (const auto& caps : config.capabilities) {
+      collect(caps.processorName);
+    }
+    for (const auto& image : config.images) {
+      collect(image.processorName);
+    }
+    for (const auto& group : config.disableRegisters) {
+      collect(group.processorName);
+    }
+    for (const auto& reference : config.references) {
+      if (TraceRunSchema::consumesReferenceMetadata(reference.type)) {
+        collect(checkedReferenceProcessorName(config, reference));
+      }
+    }
+    const auto bind = [&](std::optional<std::string>& candidate, std::size_t line, std::string_view node) {
+      candidate = TraceRunSchema::normalizedProcessorName(candidate);
+      if (names.size() > 1U && !candidate.has_value()) {
+        fail(config, line, MessageId::TraceRunProcessorRequired, {node});
+      }
+      if (!candidate.has_value() && names.size() == 1U) {
+        candidate = *names.begin();
+      }
+    };
+    for (auto& caps : config.capabilities) {
+      bind(caps.processorName, caps.line, "ctrace-caps");
+    }
+    for (auto& image : config.images) {
+      bind(image.processorName, image.line, "ctrace-images");
+    }
+    for (auto& group : config.disableRegisters) {
+      bind(group.processorName, group.line, "ctrace-disable");
+    }
+    for (auto& reference : config.references) {
+      if (TraceRunSchema::consumesReferenceMetadata(reference.type)) {
+        bind(reference.processorName, reference.line, "ctrace-refs");
+      }
+    }
+    for (const auto& setup : config.setups) {
+      auto name = setup.processorName;
+      bind(name, setup.line, "ctrace-setup");
+    }
+  }
+
+  static void validateReference(const TraceRunConfig& config, const TraceRunReference& reference)
+  {
+    if (TraceRunSchema::effectiveTraceFormat(config.traceFormat) != TraceRunFormat::Formatted) {
+      fail(config, reference.line, MessageId::EtmFormattedRequired);
+    }
+    if (!reference.stream.has_value()) {
+      fail(config, reference.line, MessageId::EtmStreamRequired);
+    }
+    const auto problem = TraceRunSchema::referenceProblem(reference);
+    if (problem != ReferenceProblem::None) {
+      throw std::runtime_error(referenceProblemMessage(config, reference, problem));
+    }
+    (void)checkedReferenceProcessorName(config, reference);
+  }
+
+  static bool hasPrefix(const std::string& value, std::string_view prefix)
+  {
+    return value.compare(0U, prefix.size(), prefix) == 0;
+  }
+
+  /** @brief Rejects another ETM component rather than silently ignoring its register values. */
+  static void validateProtocol(const TraceRunConfig& config, const TraceRunRegister& reg,
+                                const TraceRunReference& reference)
+  {
+    const auto other = reference.type == "etmv3" ? "ETMv4_" : "ETMv3_";
+    if (hasPrefix(reg.name, other)) {
+      fail(config, reg.line, MessageId::EtmRegisterProtocolMismatch, {reg.name, reference.type});
+    }
+  }
+
+  static EtmDecoderConfig decoderConfig(const TraceRunConfig& config, const TraceRunReference& reference)
+  {
+    const auto caps = std::find_if(config.capabilities.begin(), config.capabilities.end(), [&](const auto& candidate) {
+      return candidate.processorName == reference.processorName;
+    });
+    if (caps == config.capabilities.end()) {
+      fail(config, reference.line, MessageId::EtmCapabilitiesMissing,
+           {reference.processorName.value_or("<unnamed>")});
+    }
+    if (!((caps->core == "CM4" && reference.type == "etmv3") ||
+          (caps->core == "CM7" && reference.type == "etmv4"))) {
+      fail(config, caps->line, MessageId::EtmCoreProtocolMismatch, {caps->core, reference.type});
+    }
+    EtmDecoderConfig decoder;
+    decoder.core = caps->core == "CM4" ? EtmCore::CortexM4 : EtmCore::CortexM7;
+    const std::string prefix = reference.type == "etmv3" ? "ETMv3_" : "ETMv4_";
+    const std::vector<std::string> required = decoder.core == EtmCore::CortexM4
+        ? std::vector<std::string>{"ETMIDR", "ETMCCER"}
+        : std::vector<std::string>{"TRCIDR0", "TRCIDR1", "TRCIDR2", "TRCIDR8", "TRCIDR9", "TRCIDR10",
+                                   "TRCIDR11", "TRCIDR12", "TRCIDR13"};
+    for (const auto& reg : caps->registers) {
+      validateProtocol(config, reg, reference);
+    }
+    for (const auto& name : required) {
+      const auto reg = std::find_if(caps->registers.begin(), caps->registers.end(), [&](const auto& candidate) {
+        return candidate.name == prefix + name;
+      });
+      if (reg == caps->registers.end()) {
+        fail(config, caps->line, MessageId::EtmRegisterMissing, {prefix + name});
+      }
+      decoder.registers.emplace(name, reg->value);
+    }
+    std::map<std::string, RegisterValue> effective;
+    const auto apply = [&](const std::vector<TraceRunRegister>& registers) {
+      for (const auto& reg : registers) {
+        validateProtocol(config, reg, reference);
+        if (hasPrefix(reg.name, prefix)) {
+          auto& next = effective[reg.name.substr(prefix.size())];
+          next.value = (next.value & ~reg.mask) | (reg.value & reg.mask);
+          next.known |= reg.mask;
+        }
+      }
+    };
+    for (const auto& group : config.disableRegisters) {
+      if (group.processorName == reference.processorName) {
+        apply(group.registers);
+      }
+    }
+    for (const auto& candidate : config.references) {
+      if (candidate.processorName == reference.processorName) {
+        apply(candidate.registers);
+      }
+    }
+    const auto control = decoder.core == EtmCore::CortexM4 ? "ETMCR" : "TRCCONFIGR";
+    const auto found = effective.find(control);
+    if (found == effective.end()) {
+      fail(config, reference.line, MessageId::EtmRegisterMissing, {prefix + control});
+    }
+    if (found->second.known != 0xffffffffU) {
+      fail(config, reference.line, MessageId::EtmRegisterUnknownBits, {prefix + control});
+    }
+    decoder.registers.emplace(control, found->second.value);
+    const auto traceIdName = decoder.core == EtmCore::CortexM4 ? "ETMTRACEIDR" : "TRCTRACEIDR";
+    const auto traceId = effective.find(traceIdName);
+    if (traceId != effective.end()) {
+      if ((traceId->second.known & 0x7fU) != 0x7fU) {
+        fail(config, reference.line, MessageId::EtmRegisterUnknownBits, {prefix + traceIdName});
+      }
+      if ((traceId->second.value & 0x7fU) != *reference.stream) {
+        fail(config, reference.line, MessageId::EtmTraceIdConflict, {std::to_string(*reference.stream)});
+      }
+      decoder.registers.emplace(traceIdName, traceId->second.value);
+    }
+    return decoder;
+  }
 };
 
 /** @brief Validates processor constraints imposed by active formatted setup fragments. */
@@ -1139,7 +1464,9 @@ static void registerFormattedRouteFallbacks(const TraceRunConfig& config, const 
 static void validateFormattedRouteSet(const TraceRunConfig& config, const ActiveSetupIndex& setups,
                                       const FormattedRouteBindings& bindings)
 {
-  if (setups.namedProcessors.empty() && setups.hasUnnamedProcessor && bindings.routes.size() > 1U) {
+  const auto itmRoutes = std::count_if(bindings.routes.begin(), bindings.routes.end(),
+      [](const auto& entry) { return !entry.second.etmDecoder.has_value(); });
+  if (setups.namedProcessors.empty() && setups.hasUnnamedProcessor && itmRoutes > 1) {
     throw std::runtime_error(
         locatedDiagnosticMessage(config.path, 0U, formatMessage(MessageId::UnnamedSetupMultipleRoutes)));
   }
@@ -1157,6 +1484,10 @@ static void bindFormattedReferences(const TraceRunConfig& config, const ActiveSe
   bindings.referenceRoutes.resize(config.references.size());
   for (std::size_t index = 0U; index < config.references.size(); ++index) {
     const auto& reference = config.references[index];
+    if (TraceRunSchema::isEtmType(reference.type)) {
+      bindings.referenceRoutes[index] = static_cast<std::uint8_t>(*reference.stream);
+      continue;
+    }
     if (reference.stream.has_value()) {
       const auto traceBusId = static_cast<std::uint8_t>(*reference.stream);
       if (bindings.routes.find(traceBusId) == bindings.routes.end()) {
@@ -1213,6 +1544,10 @@ static std::vector<CtraceRunRoute> materializeFormattedRoutes(const TraceRunConf
       if (!routeId.has_value() || *routeId != traceBusId || !TraceRunSchema::isUsableReference(reference)) {
         continue;
       }
+      if (TraceRunSchema::isEtmType(reference.type)) {
+        route.sources.push_back(routeMetadata.source(reference, 0U, route));
+        continue;
+      }
       for (const auto sourceIndex : reference.indices) {
         route.sources.push_back(routeMetadata.source(reference, sourceIndex, route));
       }
@@ -1234,6 +1569,7 @@ static std::vector<CtraceRunRoute> formattedRoutes(const TraceRunConfig& config,
   // Anchors are authoritative, so register all of them before compatibility fallbacks.
   registerFormattedRouteAnchors(config, setups, bindings);
   registerFormattedRouteFallbacks(config, setups, bindings);
+  EtmRouteMetadata::registerRoutes(config, bindings);
   validateFormattedRouteSet(config, setups, bindings);
   bindFormattedReferences(config, setups, bindings);
   return materializeFormattedRoutes(config, setups, warnings, std::move(bindings));
@@ -1410,11 +1746,13 @@ static CtraceRunRoute unformattedRoute(const TraceRunConfig& config, std::vector
   return makeUnformattedRoute(config, processors, std::move(sources), warnings);
 }
 
-CtraceRunMeta CtraceRunMeta::fromConfig(const TraceRunConfig& config)
+CtraceRunMeta CtraceRunMeta::fromConfig(const TraceRunConfig& input)
 {
+  const auto config = EtmRouteMetadata::normalize(input);
   CtraceRunMeta ctraceRunMeta;
   ctraceRunMeta.m_configPath = config.path;
   ctraceRunMeta.m_traceFormat = config.traceFormat;
+  ctraceRunMeta.m_images = config.images;
   validateDisabledReferences(config);
 
   if (TraceRunSchema::effectiveTraceFormat(config.traceFormat) == TraceRunFormat::Formatted) {
@@ -1444,4 +1782,9 @@ const std::vector<CtraceRunRoute>& CtraceRunMeta::routes() const
 const std::vector<CtraceRunWarning>& CtraceRunMeta::warnings() const
 {
   return m_warnings;
+}
+
+const std::vector<TraceCodeImage>& CtraceRunMeta::images() const
+{
+  return m_images;
 }

@@ -1,0 +1,123 @@
+diff --git a/decoder/include/common/ocsd_gen_elem_list.h b/decoder/include/common/ocsd_gen_elem_list.h
+--- a/decoder/include/common/ocsd_gen_elem_list.h
++++ b/decoder/include/common/ocsd_gen_elem_list.h
+@@ -123,7 +123,7 @@
+ 
+ inline void OcsdGenElemList::pendLastNElem(int numPend)
+ {
+-    if(numPend >= getNumElem())
++    if((numPend >= 0) && (numPend <= getNumElem()))
+         m_numPend = numPend;
+ }
+ 
+@@ -137,6 +137,7 @@
+     if(m_numPend > 0)
+     {
+         m_numUsed -= m_numPend;
++        m_numPend = 0;
+     }
+ }
+ 
+diff --git a/decoder/include/opencsd/etmv3/trc_pkt_decode_etmv3.h b/decoder/include/opencsd/etmv3/trc_pkt_decode_etmv3.h
+--- a/decoder/include/opencsd/etmv3/trc_pkt_decode_etmv3.h
++++ b/decoder/include/opencsd/etmv3/trc_pkt_decode_etmv3.h
+@@ -250,6 +250,7 @@
+     OcsdPeContext m_PeContext;      //!< save context data before sending in output packet
+ 
+     OcsdGenElemList m_outputElemList;   //!< list of output elements
++    ocsd_eot_pending_t m_eot_pending;   //!< callback-owned description of unresolved EOT elements
+ 
+ 
+ //** Other packet decoder state;
+diff --git a/decoder/include/opencsd/trc_gen_elem_types.h b/decoder/include/opencsd/trc_gen_elem_types.h
+--- a/decoder/include/opencsd/trc_gen_elem_types.h
++++ b/decoder/include/opencsd/trc_gen_elem_types.h
+@@ -90,6 +90,23 @@
+     UNSYNC_BAD_IMAGE,       /**< bad program image - resync to restart. */
+     UNSYNC_EOT,             /**< end of trace - no additional info */
+ } unsync_info_t;
++
++/** Reason that reconstruction elements remain unresolved at end of trace. */
++typedef enum _ocsd_eot_pending_reason_t {
++    OCSD_EOT_PENDING_ETMV3_CANCEL = 1, /**< ETMv3 cancellation lookahead is unavailable. */
++} ocsd_eot_pending_reason_t;
++
++/** Optional EO_TRACE extended_data payload; not valid for any other element type.
++ *  The decoder owns this object. Copy it during the callback before returning.
++ *  Counts describe exactly the pending elements withheld at EOT, not instruction
++ *  execution or completion. A range can contain more than one instruction.
++ */
++typedef struct _ocsd_eot_pending_t {
++    uint32_t struct_size;                    /**< Size of this payload in bytes. */
++    ocsd_eot_pending_reason_t reason;         /**< Why the elements remain unresolved. */
++    uint32_t pending_ranges;                 /**< Exact count of pending instruction ranges. */
++    uint32_t pending_exception_returns;      /**< Exact count of pending exception-return markers. */
++} ocsd_eot_pending_t;
+ 
+ typedef enum _trace_sync_marker_t {
+     ELEM_MARKER_TS,        /**< Marker for timestamp element */
+diff --git a/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp b/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
+--- a/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
++++ b/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp
+@@ -128,10 +128,28 @@
+     ocsd_datapath_resp_t resp = OCSD_RESP_CONT;
+     OcsdTraceElement *pElem = 0;
+     try {
++        const int num_pending = m_outputElemList.numPendElem();
++        m_eot_pending.struct_size = sizeof(m_eot_pending);
++        m_eot_pending.reason = OCSD_EOT_PENDING_ETMV3_CANCEL;
++        m_eot_pending.pending_ranges = 0;
++        m_eot_pending.pending_exception_returns = 0;
++        for (int n = m_outputElemList.getNumElem() - num_pending;
++             n < m_outputElemList.getNumElem(); ++n)
++        {
++            const ocsd_gen_trc_elem_t type = m_outputElemList.getElemType(n);
++            if (type == OCSD_GEN_TRC_ELEM_INSTR_RANGE)
++                ++m_eot_pending.pending_ranges;
++            else if (type == OCSD_GEN_TRC_ELEM_EXCEPTION_RET)
++                ++m_eot_pending.pending_exception_returns;
++        }
++        // EOT provides no cancellation lookahead. Preserve the confirmed prefix,
++        // but never promote a pending range or exception-return marker.
++        m_outputElemList.cancelPendElem();
+         pElem = GetNextOpElem(resp);
+         pElem->setType(OCSD_GEN_TRC_ELEM_EO_TRACE);
+         pElem->setUnSyncEOTReason(UNSYNC_EOT);
+-        m_outputElemList.commitAllPendElem();
++        if (num_pending)
++            pElem->setExtendedDataPtr(&m_eot_pending);
+         m_curr_state = SEND_PKTS;
+         resp = m_outputElemList.sendElements();
+         if(OCSD_DATA_RESP_IS_CONT(resp))
+@@ -250,7 +268,8 @@
+     // there may be pended packets that can now be committed.
+     // only the branch address with exception and cancel element can cancel
+     // if not one of those, commit immediately, otherwise defer to branch address handler.
+-    if(m_curr_packet_in->getType() != ETM3_PKT_BRANCH_ADDRESS)
++    if((m_curr_packet_in->getType() != ETM3_PKT_BRANCH_ADDRESS) &&
++       (m_curr_packet_in->getType() != ETM3_PKT_INCOMPLETE_EOT))
+         m_outputElemList.commitAllPendElem();
+ 
+     try {
+diff --git a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+--- a/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
++++ b/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp
+@@ -132,7 +132,17 @@
+     // if we have a partial packet then send to attached sinks
+     if(m_currPacketData.size() != 0)
+     {
+-        // TBD: m_curr_packet.updateErrType(ETM4_ETM3_PKT_I_INCOMPLETE_EOT);
++        const ocsd_etmv3_pkt_type original_type = m_curr_packet.getType();
++        // Partial packets must not expose an address or other state inherited
++        // from the preceding packet. Raw monitor bytes remain unchanged.
++        m_curr_packet.ResetState();
++        if (m_bStreamSync)
++        {
++            m_curr_packet.SetType(original_type);
++            m_curr_packet.SetErrType(ETM3_PKT_INCOMPLETE_EOT);
++        }
++        else
++            m_curr_packet.SetType(ETM3_PKT_NOTSYNC);
+         resp = outputPacket();
+         InitPacketState();
+     }

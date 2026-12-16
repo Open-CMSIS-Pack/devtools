@@ -36,7 +36,7 @@ struct OutputPaths {
 };
 
 /** @brief Derives all output targets from one raw input path. */
-static OutputPaths outputPaths(const std::filesystem::path& rawInputPath)
+static OutputPaths outputPaths(const std::filesystem::path& rawInputPath, std::optional<EtmOutputMode> etmMode)
 {
   const auto captureName = rawInputPath.filename().stem();
   const auto solutionSetName = captureName.stem();
@@ -45,6 +45,9 @@ static OutputPaths outputPaths(const std::filesystem::path& rawInputPath)
   }
   const auto outputDirectory = rawInputPath.parent_path();
   auto csvPath = outputDirectory / captureName;
+  if (etmMode.has_value()) {
+    csvPath += *etmMode == EtmOutputMode::Instructions ? ".instructions" : ".packets";
+  }
   csvPath += ".csv";
   auto ctfPath = outputDirectory / captureName;
   ctfPath += ".ctf";
@@ -104,6 +107,57 @@ static void reportRequirementError(DiagnosticSink& diagnostics, std::string mess
   });
 }
 
+/** @brief Fixes the CSV schema and checks CTF eligibility from configured ETM sources. */
+class EtmOutputRequirements final {
+public:
+  static std::vector<TraceRouteIdentity> excludedRoutes(const CtraceRunMeta& meta)
+  {
+    std::vector<TraceRouteIdentity> routes;
+    for (const auto& route : meta.routes()) {
+      if (route.etmDecoder.has_value()) {
+        routes.push_back(route.identity);
+      }
+    }
+    return routes;
+  }
+
+  static std::optional<EtmOutputMode> csvMode(const CtraceRunMeta& meta, EtmOutputMode requested)
+  {
+    for (const auto& route : meta.routes()) {
+      if (route.etmDecoder.has_value()) {
+        return requested;
+      }
+    }
+    return std::nullopt;
+  }
+
+  static bool ctfSupported(const CtraceRunMeta& meta, const TraceSelection& selection, DiagnosticSink& diagnostics)
+  {
+    bool supported = true;
+    for (const auto& route : meta.routes()) {
+      if (!route.etmDecoder.has_value() || !selection.includesRoute(route.identity)) {
+        continue;
+      }
+      const auto type = route.etmDecoder->core == EtmCore::CortexM4 ? "etmv3" : "etmv4";
+      if (selection.includesType(type)) {
+        reportRequirementError(diagnostics, formatMessage(MessageId::CtfEtmUnsupported), routeContext("ctf", meta, route));
+        supported = false;
+      }
+    }
+    return supported;
+  }
+
+  static bool includesItmTypes(const TraceSelection& selection)
+  {
+    for (const auto type : kTraceEventTypeNames) {
+      if (type != "etmv3" && type != "etmv4" && selection.includesType(type)) {
+        return true;
+      }
+    }
+    return false;
+  }
+};
+
 /** @brief Validates that selected CTF routes have unambiguous stream identities. */
 static bool validateCtfSourceIdentity(const CtraceRunMeta& ctraceRunMeta, const TraceSelection& selection,
                                       DiagnosticSink& diagnostics)
@@ -151,7 +205,8 @@ static std::vector<const CtraceRunRoute*> selectedCtfRoutes(const CtraceRunMeta&
 {
   std::vector<const CtraceRunRoute*> routes;
   for (const auto& route : ctraceRunMeta.routes()) {
-    if (selection.includesRoute(route.identity)) {
+    if (!route.etmDecoder.has_value() && EtmOutputRequirements::includesItmTypes(selection) &&
+        selection.includesRoute(route.identity)) {
       routes.push_back(&route);
     }
   }
@@ -362,7 +417,9 @@ static std::vector<TraceRouteIdentity> resolveCtfRoutes(const CtraceRunMeta& ctr
 {
   std::vector<TraceRouteIdentity> routes;
   for (const auto& route : ctraceRunMeta.routes()) {
-    routes.push_back(route.identity);
+    if (!route.etmDecoder.has_value()) {
+      routes.push_back(route.identity);
+    }
   }
   return routes;
 }
@@ -387,21 +444,25 @@ TraceOutputPlan planTraceOutputs(const TraceOutputRequest& request, const std::f
     return plan;
   }
 
-  const auto paths = outputPaths(rawInputPath);
+  const auto etmMode = EtmOutputRequirements::csvMode(ctraceRunMeta, request.etmOutput);
+  const auto paths = outputPaths(rawInputPath, etmMode);
   if (plan.csvRequested) {
     plan.csv = CsvOutputConfig{
         paths.csv,
         request.selection,
+        etmMode,
     };
   }
   if (plan.ctfRequested) {
+    const auto supported = EtmOutputRequirements::ctfSupported(ctraceRunMeta, request.selection, diagnostics);
     auto metadata = resolveCtfTopology(ctraceRunMeta, request.selection, diagnostics);
     const auto validRoutes = validateCtfSourceIdentity(ctraceRunMeta, request.selection, diagnostics);
     const auto validTypes = validateCtfDwtMetadata(ctraceRunMeta, request.selection, diagnostics);
-    if (metadata.has_value() && validRoutes && validTypes) {
+    if (metadata.has_value() && validRoutes && validTypes && supported) {
       metadata->sources = resolveCtfSources(ctraceRunMeta, request.selection);
       plan.ctf = CtfOutputConfig{
           paths.ctf, request.selection, std::move(*metadata), resolveCtfRoutes(ctraceRunMeta),
+          EtmOutputRequirements::excludedRoutes(ctraceRunMeta),
       };
     }
   }

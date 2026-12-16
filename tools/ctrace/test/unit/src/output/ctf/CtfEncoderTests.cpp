@@ -1096,3 +1096,109 @@ TEST(CtraceUnitTests, testCtfEncoderRejectsCataloguedRouteWithoutRuntimeStreamDe
       "without an exact runtime stream descriptor"));
   encoder.abort();
 }
+
+TEST(CtraceUnitTests, testCtfEncoderRejectsSelectedEtmBeforeChangingStreamState)
+{
+  const TemporaryTestPath temporaryPath("ctrace-ctf-selected-etm-test");
+  temporaryPath.createDirectory();
+  CtfEncoder encoder(legacyEncoderConfig(1000000U));
+  startEncoder(encoder, temporaryPath.path());
+  for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
+    EtmTraceEvent instruction;
+    instruction.core = core;
+    instruction.packet = "INSTRUCTION";
+    auto event = atCycle(TraceEvent{instruction}, 1000000U);
+    EXPECT_TRUE(throwsWithMessage([&] { encoder.writeEvent(event); },
+                                  "CTF output does not support selected ETM sources"));
+  }
+  encoder.writeEvent(softwarePacket(1U, 1U, 0x5aU));
+  encoder.stop();
+  const auto records = readCtfRecords(temporaryPath.path() / "stream_0");
+  const auto& itm = requireFirstCtfRecord(records, CtfSchema::EventId::Itm, "ITM sample missing after rejected ETM");
+  EXPECT_EQ(itm.timestamp, 0U);
+}
+
+TEST(CtraceUnitTests, testCtfEncoderSkipsOnlyExplicitExcludedEtmIdentitiesAndDiagnostics)
+{
+  const TemporaryTestPath temporaryPath("ctrace-ctf-excluded-etm-identities-test");
+  temporaryPath.createDirectory();
+  const TraceRouteIdentity etmRoute{TraceRouteId{18U}, 18U};
+  auto config = legacyEncoderConfig(1000000U, TraceSelection{{"itm", "error"}, {}}, {}, nullptr,
+                                    {TraceRouteIdentity{}});
+  config.excludedEtmRoutes = {etmRoute};
+  CtfEncoder encoder(std::move(config));
+  startEncoder(encoder, temporaryPath.path());
+  EtmTraceEvent instruction;
+  instruction.core = EtmCore::CortexM7;
+  instruction.packet = "INSTRUCTION";
+  auto etm = onRoute(atCycle(TraceEvent{instruction}, 1000000U), etmRoute);
+  etm.quality = TraceQuality{true, false, 99U};
+  EXPECT_NO_THROW(encoder.writeEvent(etm));
+  EXPECT_NO_THROW(encoder.writeEvent(onRoute(issuePacket(TraceIssueCode::OpenCsdDecodeError), etmRoute)));
+  EXPECT_THROW(encoder.writeEvent(onRoute(etm, {TraceRouteId{18U}, 19U})), std::runtime_error);
+  EXPECT_THROW(encoder.writeEvent(onRoute(etm, {TraceRouteId{19U}, 18U})), std::runtime_error);
+  encoder.writeEvent(softwarePacket(1U, 1U, 0x5aU));
+  encoder.stop();
+  const auto records = readCtfRecords(temporaryPath.path() / "stream_0");
+  ASSERT_EQ(records.size(), 1U);
+  EXPECT_EQ(requireFirstCtfRecord(records, CtfSchema::EventId::Itm, "ITM sample missing after excluded ETM").timestamp,
+            0U);
+  EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "stream_18"));
+}
+
+TEST(CtraceUnitTests, testCtfEncoderExplicitExclusionCannotHideSelectedEtmOrShadowMetadata)
+{
+  const TemporaryTestPath temporaryPath("ctrace-ctf-excluded-etm-guard-test");
+  temporaryPath.createDirectory();
+  const TraceRouteIdentity etmRoute{TraceRouteId{18U}, 18U};
+  auto config = legacyEncoderConfig(1000000U);
+  config.excludedEtmRoutes = {etmRoute};
+  CtfEncoder encoder(std::move(config));
+  startEncoder(encoder, temporaryPath.path());
+  EXPECT_TRUE(throwsWithMessage([&] { encoder.writeEvent(onRoute(TraceEvent{EtmTraceEvent{}}, etmRoute)); },
+                                "CTF output does not support selected ETM sources"));
+  encoder.abort();
+
+  config = legacyEncoderConfig(1000000U);
+  config.excludedEtmRoutes = {TraceRouteIdentity{}};
+  CtfEncoder shadowedMetadata(std::move(config));
+  EXPECT_THROW(startEncoder(shadowedMetadata, temporaryPath.path()), std::runtime_error);
+
+  config = legacyEncoderConfig(1000000U, {}, {}, nullptr, {TraceRouteIdentity{}});
+  config.excludedEtmRoutes = {TraceRouteIdentity{}};
+  CtfEncoder shadowedCatalogue(std::move(config));
+  EXPECT_THROW(startEncoder(shadowedCatalogue, temporaryPath.path()), std::runtime_error);
+}
+
+TEST(CtraceUnitTests, testCtfEncoderUnselectedEtmDoesNotActivateOrChangeAnItmStream)
+{
+  const TemporaryTestPath temporaryPath("ctrace-ctf-unselected-etm-state-test");
+  std::vector<unsigned char> expected;
+  const TraceRouteIdentity route{TraceRouteId{4U}, 1U};
+  for (const bool includeEtm : {false, true}) {
+    const auto directory = temporaryPath.path() / (includeEtm ? "with-etm" : "baseline");
+    std::filesystem::create_directories(directory);
+    CtfEncoder encoder(formattedEncoderConfig(TraceSelection{{"itm"}, {}}));
+    startEncoder(encoder, directory);
+    if (includeEtm) {
+      for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
+        EtmTraceEvent instruction;
+        instruction.core = core;
+        instruction.packet = "INSTRUCTION";
+        auto event = onRoute(atCycle(TraceEvent{instruction}, 1000000U), route);
+        event.quality = TraceQuality{true, true, 99U};
+        EXPECT_NO_THROW(encoder.writeEvent(event));
+      }
+      EXPECT_FALSE(std::filesystem::exists(directory / "stream_1"));
+    }
+    encoder.writeEvent(onRoute(softwarePacket(1U, 1U, 0x5aU), route));
+    encoder.stop();
+    const auto bytes = readTestBinaryFile(directory / "stream_1");
+    if (includeEtm) {
+      EXPECT_EQ(bytes, expected);
+    } else {
+      expected = bytes;
+    }
+    EXPECT_FALSE(std::filesystem::exists(directory / "stream_111"));
+  }
+}

@@ -1,0 +1,48 @@
+--- a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp
++++ b/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp
+@@ -1773,6 +1773,14 @@
+     // walk iCount instructions
+     for (int i = 0; i < iCount; i++)
+     {
++        // Stop before reading an instruction beyond the configured range limit.
++        if (m_num_instr_range_limit &&
++            (addr_range.num_instr >= (uint32_t)m_num_instr_range_limit))
++        {
++            err = OCSD_ERR_I_RANGE_LIMIT_OVERRUN;
++            break;
++        }
++
+         uint32_t opcode = 0;
+         uint32_t bytesReq = 4;
+ 
+@@ -2026,6 +2034,15 @@
+ 
+     while(WPRes == WP_NOT_FOUND)
+     {
++        // A waypoint at the limit is valid, but do not read another instruction.
++        // The caller reports the error with the originating packet index and trace ID.
++        if (m_num_instr_range_limit &&
++            (range.num_instr >= (uint32_t)m_num_instr_range_limit))
++        {
++            err = OCSD_ERR_I_RANGE_LIMIT_OVERRUN;
++            break;
++        }
++
+         // start off by reading next opcode;
+         bytesReq = 4;
+         opcode = 0;
+@@ -2067,14 +2084,6 @@
+             WPRes = WP_NACC;
+         }
+ 
+-        if (m_num_instr_range_limit)
+-        {
+-            if (range.num_instr > (uint32_t)m_num_instr_range_limit)
+-            {
+-                err = OCSD_ERR_I_RANGE_LIMIT_OVERRUN;
+-                LogError(ocsdError(OCSD_ERR_SEV_ERROR, err, "Decode Instruction Range Limit Overrun"));
+-            }
+-        }
+     }
+     // update the range decoded address in the output packet.
+     range.en_addr = m_instr_info.instr_addr;

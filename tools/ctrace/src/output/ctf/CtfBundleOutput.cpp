@@ -50,6 +50,7 @@ CtfBundleOutput::CtfBundleOutput(CtfOutputConfig config, DiagnosticSink* diagnos
         std::move(config.selection),
         diagnostics,
         std::move(config.routes),
+        std::move(config.excludedEtmRoutes),
     })
 {
   OutputPath::requireSpecificTarget(m_ctfOutputDirectory, "CTF output directory");

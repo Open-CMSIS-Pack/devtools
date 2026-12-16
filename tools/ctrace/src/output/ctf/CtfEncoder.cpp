@@ -234,6 +234,11 @@ struct CtfEncoder::PayloadVisitor {
       encoder.writeTraceStatusEvent(CtfSchema::value(CtfSchema::TraceStatusReason::DecodeError), event.route, true);
     }
   }
+
+  void operator()(const EtmTraceEvent&) const
+  {
+    // Selected ETM payloads are rejected before any stream is created or changed.
+  }
 };
 
 CtfEncoder::CtfEncoder(CtfEncoderConfig config)
@@ -268,10 +273,20 @@ void CtfEncoder::start(const std::filesystem::path& outputDirectory, const CtfUu
     for (const auto& route : m_config.routes) {
       addInitialRoute(route);
     }
+    for (const auto& route : m_config.excludedEtmRoutes) {
+      if (initialRoutes.find(route.id) != initialRoutes.end()) {
+        throw std::runtime_error(formatMessage(MessageId::CtfConfiguredRouteIdentityConflict));
+      }
+      addInitialRoute(route);
+    }
     for (const auto& stream : m_metadata->topology().streams) {
+      if (excludesEtmRoute(stream.route)) {
+        throw std::runtime_error(formatMessage(MessageId::CtfConfiguredRouteIdentityConflict));
+      }
       validateConfiguredRoute(m_config, stream.route);
     }
     for (const auto& source : m_metadata->topology().sources) {
+      // Metadata validation binds every source to an already checked stream route.
       validateConfiguredRoute(m_config, source.route);
     }
     m_recording = true;
@@ -326,21 +341,29 @@ void CtfEncoder::writeEvent(const TraceEvent& event)
   if (!m_config.selection.includesRoute(event.route)) {
     return;
   }
+  const auto selected = traceEventSelectedForOutput(event, m_config.selection);
+  if (isTraceEvent<EtmTraceEvent>(event) && selected) {
+    throw std::runtime_error(formatMessage(MessageId::CtfEtmUnsupported));
+  }
+  if (excludesEtmRoute(event.route)) {
+    return;
+  }
   validateConfiguredRoute(m_config, event.route);
   const auto* stream = m_metadata->streamForRoute(event.route);
   if (stream == nullptr) {
     throw std::runtime_error(
         formatMessage(MessageId::CtfRuntimeStreamRequired));
   }
-  const auto selected = traceEventSelectedForOutput(event, m_config.selection);
-  if (activatesStream(event, selected)) {
-    bootstrapRoute(event.route);
-  }
-  if (!isTraceEvent<GlobalTimestampTraceEvent>(event) && event.tcyc.has_value()) {
-    auto& eventTimestamp = streamState(event.route).eventTimestamp;
-    eventTimestamp = std::max(eventTimestamp, *event.tcyc);
-    if (event.quality.has_value() && event.quality->timestampReliable) {
-      streamState(event.route).localTimestampObserved = true;
+  if (!isTraceEvent<EtmTraceEvent>(event)) {
+    if (activatesStream(event, selected)) {
+      bootstrapRoute(event.route);
+    }
+    if (!isTraceEvent<GlobalTimestampTraceEvent>(event) && event.tcyc.has_value()) {
+      auto& eventTimestamp = streamState(event.route).eventTimestamp;
+      eventTimestamp = std::max(eventTimestamp, *event.tcyc);
+      if (event.quality.has_value() && event.quality->timestampReliable) {
+        streamState(event.route).localTimestampObserved = true;
+      }
     }
   }
 
@@ -441,6 +464,19 @@ bool CtfEncoder::activatesStream(const TraceEvent& event, bool selected) const
            });
   }
   return selected || (isTraceEvent<SyncTraceEvent>(event) && m_config.selection.types.empty());
+}
+
+bool CtfEncoder::excludesEtmRoute(const TraceRouteIdentity& route) const
+{
+  const auto found = std::find_if(m_config.excludedEtmRoutes.begin(), m_config.excludedEtmRoutes.end(),
+                                 [&route](const auto& excluded) { return excluded.id == route.id; });
+  if (found == m_config.excludedEtmRoutes.end()) {
+    return false;
+  }
+  if (*found != route) {
+    throw std::runtime_error(formatMessage(MessageId::CtfRouteIdentityMismatch));
+  }
+  return true;
 }
 
 void CtfEncoder::bootstrapRoute(const TraceRouteIdentity& route)

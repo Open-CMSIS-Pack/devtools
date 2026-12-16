@@ -236,3 +236,40 @@ TEST(CtraceUnitTests, testCliParserStreamRangeAndUnknownOptions)
   ASSERT_TRUE(parseFails({"ctrace", ".trace", "--type"})) << "CliParser should require at least one selector value";
   ASSERT_TRUE(parseFails({"ctrace", ".trace", "unexpected"})) << "CliParser should reject a second positional argument";
 }
+
+TEST(CtraceUnitTests, testCliParserEtmModesAndSelectors)
+{
+  const auto defaults = parseAndValidate({"ctrace", ".trace"});
+  EXPECT_EQ(defaults.etmOutput, EtmOutputMode::Instructions);
+  EXPECT_FALSE(defaults.etmOutputSpecified);
+  EXPECT_FALSE(defaults.crc.has_value());
+  const auto instructions = parseAndValidate({"ctrace", ".trace", "--csv", "--etm-output", "instructions"});
+  EXPECT_EQ(instructions.etmOutput, EtmOutputMode::Instructions);
+  EXPECT_TRUE(instructions.etmOutputSpecified);
+  const auto packets = parseAndValidate({"ctrace", ".trace", "--all", "--etm-output=packets", "--type", "etmv3", "etmv4"});
+  EXPECT_EQ(packets.etmOutput, EtmOutputMode::Packets);
+  EXPECT_EQ(packets.selection.types, (std::vector<std::string>{"etmv3", "etmv4"}));
+  EXPECT_TRUE(validationErrorContains({"ctrace", ".trace", "--etm-output", "instructions"}, "requires --csv or --all"));
+  EXPECT_TRUE(validationErrorContains({"ctrace", ".trace", "--ctf", "--etm-output", "packets"}, "requires --csv or --all"));
+  for (const auto* mode : {"decoded", "Instructions", "", "invalid"}) {
+    EXPECT_TRUE(validationErrorContains({"ctrace", ".trace", "--csv", "--etm-output", mode}, "unsupported ETM output mode"));
+  }
+  EXPECT_TRUE(parseFails({"ctrace", ".trace", "--csv", "--etm-output"}));
+  EXPECT_NE(CliParser::helpString().find("--etm-output"), std::string::npos);
+}
+
+TEST(CtraceUnitTests, testCliParserOptionalCrcPreservesZeroAndComplete32BitValues)
+{
+  EXPECT_EQ(parseAndValidate({"ctrace", ".trace", "--crc", "00000000"}).crc, std::optional<std::uint32_t>(0U));
+  EXPECT_EQ(parseAndValidate({"ctrace", ".trace", "--crc=ffffffff"}).crc, std::optional<std::uint32_t>(0xffffffffU));
+  EXPECT_EQ(parseAndValidate({"ctrace", ".trace", "--crc", "0xCBF43926"}).crc, std::optional<std::uint32_t>(0xcbf43926U));
+  EXPECT_EQ(parseAndValidate({"ctrace", ".trace", "--csv", "--crc", "0Xcbf43926"}).crc,
+            std::optional<std::uint32_t>(0xcbf43926U));
+  for (const auto* crc : {"", "0", "1234567", "123456789", "0x1234567", "0x123456789", "abcdefgh", "-0000001", "+0000001", " 00000000"}) {
+    EXPECT_TRUE(validationErrorContains({"ctrace", ".trace", "--crc", crc}, "exactly eight hexadecimal digits"));
+  }
+  EXPECT_TRUE(parseFails({"ctrace", ".trace", "--crc"}));
+  EXPECT_TRUE(validationErrorContains({"ctrace", ".trace", "--csv", "--crc", "00000000", "--etm-output", "packets"},
+                                     "--crc cannot be used with --etm-output packets"));
+  EXPECT_NE(CliParser::helpString().find("--crc"), std::string::npos);
+}

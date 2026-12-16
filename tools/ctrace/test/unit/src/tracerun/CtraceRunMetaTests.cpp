@@ -10,7 +10,9 @@
 #include <gtest/gtest.h>
 #include "CtraceRunMeta.h"
 #include "TraceRunConfig.h"
+#include <algorithm>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -1051,4 +1053,313 @@ TEST(CtraceUnitTests, testCtraceRunMetaDefersFormattedOutputMetadataErrors)
   ASSERT_EQ(route.sources.size(), 1U);
   EXPECT_EQ(route.sources.front().dataTypeError, std::optional<std::string>("invalid data-type"));
   EXPECT_EQ(route.sources.front().dataSizeError, std::optional<std::string>("invalid size"));
+}
+
+/** @brief Supplies generated register metadata for route-binding tests. */
+class EtmMetaTestFixture final {
+public:
+  static TraceRunReference reference(std::optional<std::string> processor = "CM7", std::uint32_t stream = 18U,
+                                     EtmCore core = EtmCore::CortexM7)
+  {
+    auto result = routeReference(core == EtmCore::CortexM4 ? "etmv3" : "etmv4",
+        processor.has_value() ? *processor + "/instructions" : "instructions", processor, stream);
+    result.registers = core == EtmCore::CortexM4
+        ? std::vector<TraceRunRegister>{{"ETMv3_ETMCR", 0x810U}, {"ETMv3_ETMTRACEIDR", stream}}
+        : std::vector<TraceRunRegister>{{"ETMv4_TRCCONFIGR", 1U}, {"ETMv4_TRCTRACEIDR", stream}};
+    return result;
+  }
+
+  static TraceRunCapabilities capabilities(std::optional<std::string> processor = "CM7",
+                                            EtmCore core = EtmCore::CortexM7)
+  {
+    TraceRunCapabilities caps;
+    caps.processorName = std::move(processor);
+    caps.core = core == EtmCore::CortexM4 ? "CM4" : "CM7";
+    caps.registers = core == EtmCore::CortexM4
+        ? std::vector<TraceRunRegister>{{"ETMv3_ETMIDR", 0x4114f250U}, {"ETMv3_ETMCCER", 0x18541800U}}
+        : std::vector<TraceRunRegister>{{"ETMv4_TRCIDR0", 0x080006e1U}, {"ETMv4_TRCIDR1", 0x4100f401U},
+            {"ETMv4_TRCIDR2", 4U}, {"ETMv4_TRCIDR8", 1U}, {"ETMv4_TRCIDR9", 0U}, {"ETMv4_TRCIDR10", 0U},
+            {"ETMv4_TRCIDR11", 0U}, {"ETMv4_TRCIDR12", 0U}, {"ETMv4_TRCIDR13", 0U}};
+    return caps;
+  }
+
+  static TraceRunConfig configuration(std::vector<TraceRunReference> refs = {reference()},
+                                       std::vector<TraceRunSetup> setups = {})
+  {
+    auto config = formattedConfig(std::move(refs), std::move(setups));
+    for (const auto& ref : config.references) {
+      if (!TraceRunSchema::isEtmType(ref.type)) {
+        continue;
+      }
+      const auto found = std::find_if(config.capabilities.begin(), config.capabilities.end(), [&](const auto& caps) {
+        return caps.processorName == ref.processorName;
+      });
+      if (found == config.capabilities.end()) {
+        config.capabilities.push_back(capabilities(ref.processorName,
+            ref.type == "etmv3" ? EtmCore::CortexM4 : EtmCore::CortexM7));
+      }
+    }
+    return config;
+  }
+};
+
+TEST(CtraceUnitTests, testCtraceRunMetaKeepsEtmAndItmRoutesIndependentForOneProcessor)
+{
+  auto data = routeReference("dwt", "CM7/data#0", "CM7", std::nullopt, {2U});
+  data.dataSetupIndex = 0U;
+  data.address = 0x20000000U;
+  auto config = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference(),
+      routeReference("itm", "CM7/itm", "CM7", 3U, {1U}), data},
+      {makeTimestampSetup("CM7", 400000000U, 16U, 0x2U)});
+  config.images = {{"CM7", "missing.axf", "elf"}, {"CM7", "missing.hex", "hex"}};
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 2U);
+  const auto& itm = meta.routes()[0];
+  const auto& etm = meta.routes()[1];
+  EXPECT_NE(itm.identity.id, etm.identity.id);
+  EXPECT_EQ(itm.identity.traceBusId, std::optional<std::uint8_t>(3U));
+  EXPECT_EQ(etm.identity.traceBusId, std::optional<std::uint8_t>(18U));
+  EXPECT_EQ(itm.processorName, etm.processorName);
+  EXPECT_FALSE(itm.etmDecoder.has_value());
+  EXPECT_EQ(itm.timestampPrescaler, 16U);
+  EXPECT_EQ(itm.itmEnableMask, std::optional<std::uint32_t>(0x2U));
+  ASSERT_EQ(itm.sources.size(), 2U);
+  EXPECT_EQ(itm.sources[1].type, "dwt");
+  EXPECT_EQ(itm.sources[1].source, 2U);
+  EXPECT_EQ(itm.sources[1].address, std::optional<std::uint64_t>(0x20000000U));
+  ASSERT_TRUE(etm.etmDecoder.has_value());
+  EXPECT_EQ(etm.etmDecoder->core, EtmCore::CortexM7);
+  EXPECT_EQ(etm.etmDecoder->registers.at("TRCIDR13"), 0U);
+  EXPECT_FALSE(etm.timestampClockHz.has_value());
+  EXPECT_FALSE(etm.itmEnableMask.has_value());
+  ASSERT_EQ(etm.sources.size(), 1U);
+  EXPECT_EQ(etm.sources.front().type, "etmv4");
+  EXPECT_EQ(etm.sources.front().route, etm.identity);
+  ASSERT_EQ(meta.images().size(), 2U);
+  EXPECT_EQ(meta.images()[0].file, "missing.axf");
+  EXPECT_EQ(meta.images()[1].type, "hex");
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaBindsUnnamedSingleProcessorMetadata)
+{
+  auto config = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference(std::nullopt),
+      routeReference("itm", "itm", std::nullopt, 3U)});
+  config.images = {{std::nullopt, "image.axf", "elf"}, {std::nullopt, "boot.axf", "elf"}};
+  const auto unnamed = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(unnamed.routes().size(), 2U);
+  EXPECT_FALSE(unnamed.routes()[1].processorName.has_value());
+  EXPECT_EQ(unnamed.images()[0].processorName, unnamed.routes()[1].processorName);
+
+  config.capabilities.front().processorName = "Application";
+  const auto named = CtraceRunMeta::fromConfig(config);
+  EXPECT_EQ(named.routes()[1].processorName, std::optional<std::string>("Application"));
+  EXPECT_EQ(named.images()[0].processorName, named.routes()[1].processorName);
+  EXPECT_EQ(named.images()[1].processorName, named.routes()[1].processorName);
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaRequiresExplicitMultiProcessorBindingsIncludingInactiveSetups)
+{
+  auto config = EtmMetaTestFixture::configuration();
+  auto disabled = TraceRunSetup{};
+  disabled.processorName = "Inactive";
+  disabled.disabled = true;
+  config.setups.push_back(disabled);
+  config.images = {{std::nullopt, "image.axf", "elf"}};
+  EXPECT_TRUE(metaRejects(config, "'ctrace-images' requires explicit 'pname'"));
+  config.images[0].processorName = "CM7";
+  config.capabilities[0].processorName.reset();
+  EXPECT_TRUE(metaRejects(config, "'ctrace-caps' requires explicit 'pname'"));
+  config.capabilities[0].processorName = "CM7";
+  config.references[0].processorName.reset();
+  EXPECT_TRUE(metaRejects(config, "'ctrace-refs' requires explicit 'pname'"));
+  config.references[0].processorName = "CM7";
+  config.disableRegisters = {{std::nullopt, {{"ETMv4_TRCCONFIGR", 1U}}}};
+  EXPECT_TRUE(metaRejects(config, "'ctrace-disable' requires explicit 'pname'"));
+  config.disableRegisters[0].processorName = "CM7";
+  EXPECT_NO_THROW((void)CtraceRunMeta::fromConfig(config));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaMergesEtmReferencesAndPreservesLoopbackSelectors)
+{
+  auto config = EtmMetaTestFixture::configuration();
+  auto start = routeReference("etmv4", "CM7/instructions:start#0", "CM7", 18U);
+  start.packets = {"I_TRACE_ON"};
+  auto halt = routeReference("etmv4", "CM7/tracehalt#0", "CM7", 18U, {0U});
+  halt.packets = {"I_EVENT"};
+  config.references.push_back(start);
+  config.references.push_back(halt);
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 1U);
+  ASSERT_EQ(meta.routes()[0].sources.size(), 3U);
+  EXPECT_EQ(meta.routes()[0].sources[1].ref, start.ref);
+  EXPECT_EQ(meta.routes()[0].sources[1].packets, start.packets);
+  EXPECT_EQ(meta.routes()[0].sources[2].indices, (std::vector<std::uint32_t>{0U}));
+
+  auto v3 = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference("CM4", 34U, EtmCore::CortexM4)});
+  v3.references[0].packets = {"I_SYNC", "I_SYNC_CYCLE"};
+  v3.references[0].indices = {1U};
+  const auto m4 = CtraceRunMeta::fromConfig(v3);
+  EXPECT_EQ(m4.routes()[0].sources[0].packets, v3.references[0].packets);
+  EXPECT_EQ(m4.routes()[0].etmDecoder->registers.at("ETMCR"), 0x810U);
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaAppliesDisableAndMaskedWritesInProducerOrder)
+{
+  auto config = EtmMetaTestFixture::configuration();
+  config.disableRegisters = {{"CM7", {{"ETMv4_TRCCONFIGR", 1U}}}};
+  config.references[0].registers = {{"ETMv4_TRCCONFIGR", 0x1000U, 0x1000U}, {"ETMv4_TRCTRACEIDR", 18U, 0x7fU}};
+  auto trigger = routeReference("trigger", "CM7/tracehalt#0", "CM7", std::nullopt);
+  trigger.registers = {{"ETMv4_TRCCONFIGR", 0x800U, 0x800U}};
+  config.references.push_back(trigger);
+  EXPECT_EQ(CtraceRunMeta::fromConfig(config).routes()[0].etmDecoder->registers.at("TRCCONFIGR"), 0x1801U);
+  config.references[1].registers.push_back({"ETMv4_TRCCONFIGR", 0x22U});
+  EXPECT_EQ(CtraceRunMeta::fromConfig(config).routes()[0].etmDecoder->registers.at("TRCCONFIGR"), 0x22U);
+
+  config.disableRegisters.clear();
+  config.references.pop_back();
+  EXPECT_TRUE(metaRejects(config, "unknown required bits"));
+  config.references[0].registers.push_back({"ETMv4_TRCCONFIGR", 1U, 0xffffefffU});
+  EXPECT_EQ(CtraceRunMeta::fromConfig(config).routes()[0].etmDecoder->registers.at("TRCCONFIGR"), 0x1001U);
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaRejectsIncompleteOrIncompatibleEtmCapabilities)
+{
+  const auto valid = EtmMetaTestFixture::configuration();
+  auto config = valid;
+  config.capabilities.clear();
+  EXPECT_TRUE(metaRejects(config, "missing 'ctrace-caps'"));
+  config = valid;
+  config.capabilities[0].registers.pop_back();
+  EXPECT_TRUE(metaRejects(config, "missing required ETM decoder register 'ETMv4_TRCIDR13'"));
+  config = valid;
+  config.capabilities.push_back(config.capabilities[0]);
+  EXPECT_TRUE(metaRejects(config, "duplicate 'ctrace-caps'"));
+  config = valid;
+  config.capabilities[0].registers.push_back(config.capabilities[0].registers[0]);
+  EXPECT_TRUE(metaRejects(config, "duplicate ETM decoder register"));
+  config = valid;
+  config.capabilities[0].core = "CM4";
+  EXPECT_TRUE(metaRejects(config, "incompatible with reference type 'etmv4'"));
+  config.capabilities[0].core = "CM55";
+  EXPECT_TRUE(metaRejects(config, "incompatible with reference type 'etmv4'"));
+  config = valid;
+  config.capabilities[0].registers[0].mask = 1U;
+  EXPECT_TRUE(metaRejects(config, "read-only capability registers must not declare 'mask'"));
+  config = valid;
+  config.references[0].registers.clear();
+  config.capabilities[0].registers.push_back({"ETMv4_TRCCONFIGR", 1U});
+  EXPECT_TRUE(metaRejects(config, "writable ETM register 'ETMv4_TRCCONFIGR' belongs"));
+  config = valid;
+  config.references[0].registers.push_back({"ETMv4_TRCIDR0", 0U});
+  EXPECT_TRUE(metaRejects(config, "read-only ETM register 'ETMv4_TRCIDR0' belongs"));
+  config = valid;
+  config.disableRegisters = {{"CM7", {{"ETMv3_ETMIDR", 0U}}}};
+  EXPECT_TRUE(metaRejects(config, "read-only ETM register 'ETMv3_ETMIDR' belongs"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaRejectsEtmSourceCollisionsAndInvalidMetadata)
+{
+  const auto valid = EtmMetaTestFixture::configuration();
+  auto config = valid;
+  config.references.push_back(routeReference("itm", "CM7/itm", "CM7", 18U));
+  EXPECT_TRUE(metaRejects(config, "conflicting or duplicate ETM sources"));
+  config = valid;
+  config.references.push_back(routeReference("overflow", "CM7/overflow", "CM7", 18U));
+  EXPECT_TRUE(metaRejects(config, "conflicting or duplicate ETM sources"));
+  config = valid;
+  config.references.push_back(EtmMetaTestFixture::reference("CM7", 19U));
+  EXPECT_TRUE(metaRejects(config, "one ETM component to multiple streams"));
+  config = valid;
+  config.traceFormat = TraceRunFormat::Unformatted;
+  EXPECT_TRUE(metaRejects(config, "ETM sources require formatted trace input"));
+  config = valid;
+  config.references[0].stream.reset();
+  EXPECT_TRUE(metaRejects(config, "ETM references require 'stream'"));
+  config = valid;
+  config.references[0].stream = 112U;
+  EXPECT_TRUE(metaRejects(config, "ATB trace ID between 1 and 111"));
+  config = valid;
+  config.references[0].processorName = "CM4";
+  EXPECT_TRUE(metaRejects(config, "ref path processor conflicts with pname 'CM4'"));
+  config = valid;
+  config.references[0].registers[1].value = 19U;
+  EXPECT_TRUE(metaRejects(config, "Trace ID conflicts"));
+  config.references[0].registers[1].mask = 1U;
+  EXPECT_TRUE(metaRejects(config, "unknown required bits"));
+  config = valid;
+  config.references[0].registers.push_back({"ETMv3_ETMCR", 0x810U});
+  EXPECT_TRUE(metaRejects(config, "conflicts with ETM protocol 'etmv4'"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaRetainsExplicitlyUnmatchedImages)
+{
+  auto config = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference("CM4", 34U, EtmCore::CortexM4)});
+  config.images = {{"CM7", "Boot_CM7.axf", "elf"}};
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  EXPECT_EQ(meta.routes().front().processorName, std::optional<std::string>("CM4"));
+  EXPECT_EQ(meta.images().front().processorName, std::optional<std::string>("CM7"));
+  config.images[0].file.clear();
+  EXPECT_TRUE(metaRejects(config, "missing required nonempty 'file'"));
+  config.images[0].file = "image.bin";
+  config.images[0].type = "bin";
+  EXPECT_TRUE(metaRejects(config, "unsupported instruction image type 'bin'"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaConfiguresTraceHaltWithoutInstructionSetup)
+{
+  auto config = EtmMetaTestFixture::configuration();
+  config.references[0].ref = "CM7/tracehalt#0";
+  config.references[0].packets = {"I_EVENT"};
+  config.references[0].indices = {0U};
+  auto trigger = routeReference("trigger", "CM7/tracehalt#0", "CM7", std::nullopt);
+  trigger.registers = {{"ETMv4_TRCEVENTCTL1R", 0x800U, 0x800U}};
+  config.references.push_back(trigger);
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 1U);
+  EXPECT_TRUE(meta.routes()[0].etmDecoder.has_value());
+  config.references[1].stream = 18U;
+  EXPECT_TRUE(metaRejects(config, "sink-level 'trigger' references must not declare 'stream'"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaDoesNotAssignItmSetupToEtmOrRequireItmAnchor)
+{
+  auto setup = makeTimestampSetup("CM7");
+  setup.timestamps->prescalerError = "invalid unrelated ITM prescaler";
+  setup.itm = TraceRunItmSetup{};
+  setup.itm->enableError = "invalid unrelated ITM enable mask";
+  const auto config = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference()}, {setup});
+  const auto etmOnly = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(etmOnly.routes().size(), 1U);
+  EXPECT_FALSE(etmOnly.routes().front().timestampClockHz.has_value());
+  EXPECT_FALSE(etmOnly.routes().front().itmEnableMask.has_value());
+
+  auto disabled = TraceRunSetup{};
+  disabled.processorName = "CM7";
+  disabled.featurePaths = {"CM7/instructions"};
+  disabled.disabled = true;
+  EXPECT_TRUE(metaRejects(EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference()}, {disabled}),
+                          "resolves only to disabled"));
+  const auto noItm = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference(std::nullopt),
+      routeReference("global_ts", "timesync", std::nullopt, std::nullopt)});
+  EXPECT_TRUE(metaRejects(noItm, "streamless ref cannot be associated with one formatted ITM route"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaRetainsDwtStartStopConditionsWithoutDataSetup)
+{
+  auto condition = routeReference("dwt", "CM7/instructions:start#0", "CM7", 3U, {0U, 1U});
+  condition.address = 0x08001000U;
+  auto config = EtmMetaTestFixture::configuration({EtmMetaTestFixture::reference(), condition});
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 2U);
+  ASSERT_EQ(meta.routes()[0].sources.size(), 2U);
+  EXPECT_EQ(meta.routes()[0].sources[0].source, 0U);
+  EXPECT_EQ(meta.routes()[0].sources[1].source, 1U);
+  EXPECT_EQ(meta.routes()[0].sources[0].address, condition.address);
+  auto disabled = TraceRunSetup{};
+  disabled.processorName = "CM7";
+  disabled.featurePaths = {"CM7/instructions"};
+  disabled.disabled = true;
+  config.setups.push_back(disabled);
+  config.references.erase(config.references.begin());
+  EXPECT_TRUE(metaRejects(config, "resolves only to disabled"));
 }

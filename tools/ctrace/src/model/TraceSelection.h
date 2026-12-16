@@ -30,6 +30,8 @@ enum class TraceEventType : std::size_t {
   GlobalTimestamp,
   Overflow,
   Error,
+  Etmv3,
+  Etmv4,
   Count,
 };
 
@@ -43,6 +45,8 @@ inline constexpr std::array<std::string_view, static_cast<std::size_t>(TraceEven
     "global_ts",
     "overflow",
     "error",
+    "etmv3",
+    "etmv4",
 }};
 
 /** @brief Returns the stable command-line name of an event type. */

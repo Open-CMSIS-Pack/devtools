@@ -1,0 +1,31 @@
+# Replay metadata for the archived STM32H7B3I-DK ETMv4 capture.
+# Keep the matching capture.TB.raw and InstructionTrace.axf beside this file.
+ctrace-run:
+  trace-format: formatted
+  ctrace-disable:
+  ctrace-caps:
+    - core: CM7
+      regs:
+        - {name: ETMv4_TRCIDR0, value: 0x080006e1}
+        - {name: ETMv4_TRCIDR1, value: 0x4100f401}
+        - {name: ETMv4_TRCIDR2, value: 0x00000004}
+        - {name: ETMv4_TRCIDR3, value: 0x07090004}
+        - {name: ETMv4_TRCIDR4, value: 0x00114000}
+        - {name: ETMv4_TRCIDR5, value: 0x90c70002}
+        - {name: ETMv4_TRCIDR8, value: 0x00000001}
+        - {name: ETMv4_TRCIDR9, value: 0x00000000}
+        - {name: ETMv4_TRCIDR10, value: 0x00000000}
+        - {name: ETMv4_TRCIDR11, value: 0x00000000}
+        - {name: ETMv4_TRCIDR12, value: 0x00000001}
+        - {name: ETMv4_TRCIDR13, value: 0x00000000}
+        - {name: ETMv4_TRCSYNCPR, value: 0x0000000a}
+  ctrace-images:
+    - file: InstructionTrace.axf
+      type: elf
+  ctrace-refs:
+    - ref: instructions
+      type: etmv4
+      stream: 0x12
+      regs:
+        - {name: ETMv4_TRCCONFIGR, value: 0x00000001}
+        - {name: ETMv4_TRCTRACEIDR, value: 0x00000012}
