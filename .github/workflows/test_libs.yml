@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/test_libs.yml'
       - '.github/matrix_includes_test_libs.json'
+      - 'external/yaml-cpp.patch'
       - 'libs/**'
       - '!**/docs/**/*'
       - '!**/*.md'
@@ -15,6 +16,7 @@ on:
     paths:
       - '.github/workflows/test_libs.yml'
       - '.github/matrix_includes_test_libs.json'
+      - 'external/yaml-cpp.patch'
       - 'libs/**'
       - '!**/docs/**/*'
       - '!**/*.md'

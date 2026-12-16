@@ -2106,6 +2106,7 @@ bool ProjMgrWorker::ProcessComponents(ContextItem& context) {
           }
           // keep track of used generators
           m_extGenerator->AddUsedGenerator(options, context.name);
+          options.buildScope = item.buildScope;
           context.extGen[options.id] = options;
         }
       }
@@ -3646,6 +3647,17 @@ bool ProjMgrWorker::ProcessLinkerOptions(ContextItem& context, const LinkerItem&
   return true;
 }
 
+// Generator imports can be shared across contexts. Apply the bootstrap scope
+// to the resolved items only, leaving the parsed layer unchanged.
+const GeneratorOptionsItem* ProjMgrWorker::GetLayerGenerator(const ContextItem& context, const string& path) {
+  for (const auto& [id, options] : context.extGen) {
+    if (RteFsUtils::Equivalent(options.name, path)) {
+      return &options;
+    }
+  }
+  return nullptr;
+}
+
 bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun) {
   if (!rerun) {
     // directories
@@ -3707,7 +3719,11 @@ bool ProjMgrWorker::ProcessSequencesRelatives(ContextItem & context, bool rerun)
     if (!ProcessSequencesRelatives(context, context.controls.clayers[name], clayer->directory)) {
       return false;
     }
+    const auto* generator = GetLayerGenerator(context, clayer->path);
     for (ComponentItem component : clayer->components) {
+      if (generator && component.buildScope.empty()) {
+        component.buildScope = generator->buildScope;
+      }
       if (!ProcessSequencesRelatives(context, component.build, clayer->directory)) {
         return false;
       }
@@ -3928,8 +3944,9 @@ bool ProjMgrWorker::ProcessGroups(ContextItem& context) {
   }
   // Add clayers groups
   for (const auto& [_, clayer] : context.clayers) {
+    const auto* generator = GetLayerGenerator(context, clayer->path);
     for (const auto& group : clayer->groups) {
-      if (!AddGroup(group, context.groups, context, clayer->directory)) {
+      if (!AddGroup(group, context.groups, context, clayer->directory, generator)) {
         return false;
       }
     }
@@ -3937,17 +3954,19 @@ bool ProjMgrWorker::ProcessGroups(ContextItem& context) {
   return true;
 }
 
-bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, ContextItem& context, const string root) {
+bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, ContextItem& context,
+  const string& root, const GeneratorOptionsItem* generator, bool defaultInclude) {
   if (CheckContextFilters(src.type, context) && CheckCompiler(src.forCompiler, context.compiler)) {
-    std::vector<GroupNode> groups;
+    const auto& scope = generator && src.buildScope.empty() ? generator->buildScope : src.buildScope;
+    const bool includeSources = ProjMgrUtils::IncludeSources(scope, generator ? !context.outputTypes.lib.on : defaultInclude);
+    GroupNode resolved{ src.group, src.forCompiler, {}, {}, src.build, src.type, scope };
     for (const auto& group : src.groups) {
-      if (!AddGroup(group, groups, context, root)) {
+      if (!AddGroup(group, resolved.groups, context, root, nullptr, includeSources)) {
         return false;
       }
     }
-    std::vector<FileNode> files;
     for (const auto& file : src.files) {
-      if (!AddFile(file, files, context, root)) {
+      if (!AddFile(file, resolved, context, root, includeSources)) {
         return false;
       }
     }
@@ -3959,18 +3978,24 @@ bool ProjMgrWorker::AddGroup(const GroupNode& src, vector<GroupNode>& dst, Conte
     }
 
     // Replace sequences and/or adjust file relative paths
-    BuildType srcNodeBuild = src.build;
-    ProcessSequencesRelatives(context, srcNodeBuild, root);
-    UpdateMisc(srcNodeBuild.misc, context.toolchain.name);
-
-    dst.push_back({ src.group, src.forCompiler, files, groups, srcNodeBuild, src.type });
+    ProcessSequencesRelatives(context, resolved.build, root);
+    UpdateMisc(resolved.build.misc, context.toolchain.name);
+    dst.push_back(std::move(resolved));
   }
   return true;
 }
 
-bool ProjMgrWorker::AddFile(const FileNode& src, vector<FileNode>& dst, ContextItem& context, const string root) {
+bool ProjMgrWorker::AddFile(const FileNode& src, GroupNode& dst, ContextItem& context, const string& root, bool includeSources) {
   if (CheckContextFilters(src.type, context) && CheckCompiler(src.forCompiler, context.compiler)) {
-    for (auto& dstNode : dst) {
+    if (!includeSources) {
+      const auto& category = src.category.empty() ?
+        RteFsUtils::FileCategoryFromExtension(RteUtils::ExpandAccessSequences(src.file, context.variables)) : src.category;
+      if (RteFile::IsSourceCategory(RteFile::CategoryFromString(category))) {
+        dst.hasExcludedSources = true;
+        return true;
+      }
+    }
+    for (auto& dstNode : dst.files) {
       if (dstNode.file == src.file) {
         ProjMgrLogger::Get().Error("conflict: file '" + dstNode.file + "' is declared multiple times", context.name);
         return false;
@@ -3994,7 +4019,7 @@ bool ProjMgrWorker::AddFile(const FileNode& src, vector<FileNode>& dst, ContextI
       srcNode.category = RteFsUtils::FileCategoryFromExtension(srcNode.file);
     }
 
-    dst.push_back(srcNode);
+    dst.files.push_back(srcNode);
 
     // Set linker script
     if (srcNode.category == "linkerScript") {

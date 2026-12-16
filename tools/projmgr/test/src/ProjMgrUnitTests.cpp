@@ -5817,6 +5817,78 @@ TEST_F(ProjMgrUnitTests, ExternalGenerator) {
   RteFsUtils::RemoveFile(dstBridgeTool);
 }
 
+TEST_F(ProjMgrUnitTests, ExternalGenerator_BuildScope) {
+  const string root = testoutput_folder + "/BuildScope";
+  ASSERT_TRUE(RteFsUtils::CopyTree(testinput_folder + "/ExternalGenerator", root));
+  const string solution = root + "/extgen.csolution.yml";
+  const string project = root + "/single/single-core.cproject.yml";
+  const string cgenFile = root + "/single/generated/single-core.cgen.yml";
+  const string output = root + "/out/single-core/CM0/Debug/single-core.Debug+CM0.cbuild.yml";
+  const string registry = etc_folder + "/global.generator.yml";
+  RteFsUtils::CopyCheckFile(root + "/global.generator.yml", registry, false);
+  char* argv[] = { nullptr, (char*)solution.c_str(), (char*)"convert", (char*)"-c", (char*)"single-core.Debug+CM0" };
+
+  const auto projectYaml = YAML::LoadFile(project);
+  const auto importYaml = YAML::LoadFile(cgenFile);
+  RteFsUtils::CreateTextFile(root + "/single/generated/generated.h", "");
+  auto checkScope = [&](const string& type, const string& bootstrap, const string& item, bool include) {
+    SCOPED_TRACE(type + " bootstrap=" + bootstrap + " item=" + item);
+    auto input = YAML::Clone(projectYaml);
+    auto generated = YAML::Clone(importYaml);
+    auto group = generated["generator-import"]["groups"][0];
+    input["project"]["output"]["type"] = type;
+    if (!bootstrap.empty()) {
+      input["project"]["components"][0]["build-scope"] = bootstrap;
+    }
+    if (!item.empty()) {
+      group["build-scope"] = item;
+      generated["generator-import"]["components"][0]["build-scope"] = item;
+    }
+    group["files"].push_back(YAML::Load("{file: generated.h}"));
+    group["groups"] = YAML::Load(R"(
+      - group: inherited
+        files: [{file: generated.c}]
+      - group: override
+        build-scope: include
+        files: [{file: generated.c}]
+    )");
+    input["project"]["groups"].push_back(YAML::Load(
+      "{group: excluded, build-scope: exclude, files: [{file: main.c}]}"));
+    ofstream(project) << input;
+    ofstream(cgenFile) << generated;
+    ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+    ASSERT_TRUE(ProjMgrYamlSchemaChecker().Validate(output));
+    const auto build = YAML::LoadFile(output)["build"];
+    const auto groups = build["groups"];
+    ASSERT_EQ(3u, groups.size());
+    EXPECT_EQ(1u, groups[0]["files"].size()); // ordinary sources stay in libraries
+    EXPECT_FALSE(groups[1]["files"].IsDefined());
+    const auto sources = groups[2];
+    const string scope = item.empty() ? bootstrap : item;
+    EXPECT_EQ(scope, sources["build-scope"].as<string>(""));
+    EXPECT_EQ(include ? 2u : 1u, sources["files"].size());
+    EXPECT_EQ("header", sources["files"][include ? 1 : 0]["category"].as<string>());
+    EXPECT_EQ(include, sources["groups"][0]["files"].IsDefined());
+    EXPECT_EQ(1u, sources["groups"][1]["files"].size());
+    const auto component = build["components"][0];
+    EXPECT_EQ("RteTest:GlobalLevel", component["selected-by"].as<string>());
+    EXPECT_EQ(scope, component["build-scope"].as<string>(""));
+    bool hasSource = false;
+    for (const auto& file : component["files"]) {
+      hasSource |= file["category"].as<string>() == "sourceC";
+    }
+    EXPECT_EQ(include, hasSource);
+  };
+
+  checkScope("lib", "", "", false);
+  checkScope("elf", "", "", true);
+  checkScope("lib", "include", "", true);
+  checkScope("elf", "exclude", "", false);
+  checkScope("lib", "exclude", "include", true);
+  checkScope("elf", "include", "exclude", false);
+  RteFsUtils::RemoveFile(registry);
+}
+
 TEST_F(ProjMgrUnitTests, ExternalGenerator_NotRegistered) {
   StdStreamRedirect streamRedirect;
   char* argv[7];
@@ -6470,6 +6542,35 @@ TEST_F(ProjMgrUnitTests, Executes) {
   EXPECT_EQ(1, RunProjMgr(6, argv, m_envp));
   auto errStr = streamRedirect.GetErrorString();
   EXPECT_NE(string::npos, errStr.find("error csolution: context 'unknown.Debug+RteTest_ARMCM3' referenced by access sequence 'elf' is not compatible"));
+}
+
+TEST_F(ProjMgrUnitTests, ExcludedGroupSources) {
+  const string root = testoutput_folder + "/ExcludedGroupSources";
+  ASSERT_TRUE(RteFsUtils::CopyTree(testinput_folder + "/TestSolution/Executes", root));
+  const string solution = root + "/solution.csolution.yml";
+  const string project = root + "/project/project.cproject.yml";
+  auto input = YAML::LoadFile(project);
+  input["project"]["groups"][0]["build-scope"] = "exclude";
+  input["project"]["groups"][0]["files"].push_back(YAML::Load("{file: missing.c}"));
+  input["project"]["groups"][0]["files"].push_back(YAML::Load("{file: $OutDir(project.Release)$/generated.c}"));
+  // Release still needs the execute because another group uses one of its outputs.
+  input["project"]["groups"].push_back(YAML::Load(
+    "{group: shared, for-context: .Release, files: [{file: ./source0.c}]}"));
+  ofstream(project) << input;
+
+  char* argv[] = { nullptr, (char*)"convert", (char*)solution.c_str(), (char*)"--cbuildgen" };
+  ASSERT_EQ(0, RunProjMgr(4, argv, m_envp));
+  const auto index = YAML::LoadFile(root + "/solution.cbuild-idx.yml")["build-idx"];
+  ASSERT_EQ(2u, index["cbuilds"].size());
+  for (const auto& build : index["cbuilds"]) {
+    const string config = build["configuration"].as<string>();
+    const bool shared = config == ".Release+RteTest_ARMCM3";
+    EXPECT_EQ(shared, build["depends-on"].IsDefined());
+    string cprj;
+    ASSERT_TRUE(RteFsUtils::ReadFile(root + "/project/project" + config + ".cprj", cprj));
+    EXPECT_EQ(shared, cprj.find("source0.c") != string::npos);
+    EXPECT_EQ(string::npos, cprj.find("source1.c"));
+  }
 }
 
 TEST_F(ProjMgrUnitTests, RunProjMgr_GeneratorError) {

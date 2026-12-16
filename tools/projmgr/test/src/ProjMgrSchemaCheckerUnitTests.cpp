@@ -14,6 +14,7 @@
 #include "yaml-cpp/yaml.h"
 
 #include <fstream>
+#include <map>
 
 using namespace std;
 
@@ -44,6 +45,21 @@ TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_WestInvalidCompilerFilter) {
   }
   EXPECT_FALSE(Validate(filename));
   RteFsUtils::RemoveFile(filename);
+}
+
+TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_GroupBuildScope) {
+  const map<string, string> roots = {
+    { "cproject", "project" }, { "clayer", "layer" }, { "cgen", "generator-import" }
+  };
+  for (const auto& [suffix, root] : roots) {
+    const string filename = testoutput_folder + "/scope." + suffix + ".yml";
+    for (const string scope : { "include", "exclude", "invalid" }) {
+      SCOPED_TRACE(suffix + " " + scope);
+      ASSERT_TRUE(RteFsUtils::CreateTextFile(filename, root + ":\n  groups:\n    - group: Source\n"
+        "      files: [{file: main.c}]\n      build-scope: " + scope + "\n"));
+      EXPECT_EQ(scope != "invalid", Validate(filename));
+    }
+  }
 }
 
 TEST_F(ProjMgrSchemaCheckerUnitTests, SchemaCheck_LinkTimeOptimize) {
