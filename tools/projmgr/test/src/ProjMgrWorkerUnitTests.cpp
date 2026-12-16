@@ -240,6 +240,52 @@ TEST_F(ProjMgrWorkerUnitTests, CmakePresetResolutionErrors) {
   }
 }
 
+TEST_F(ProjMgrWorkerUnitTests, CmakePresetAccessSequences) {
+  CsolutionItem solution;
+  CprojectItem project;
+  project.name = "firmware";
+  ContextItem context;
+  context.csolution = &solution;
+  context.cproject = &project;
+  context.cmakeOn = true;
+  context.cmake.source = testinput_folder + "/CmakeSupport/cmake/presets";
+  context.variables = { { "BuildType", "firmware" }, { "CONFIG", "configure-firmware" }, { "EMPTY", "" } };
+  context.variables["SELF"] = "$SELF$";
+  context.cmake.configurePreset = "$CONFIG$";
+  context.cmake.buildPreset = "build-$BuildType$";
+  ASSERT_TRUE(ProcessOutputFilenames(context));
+  EXPECT_EQ("configure-firmware", context.cmake.configurePreset);
+  EXPECT_EQ("build-firmware", context.cmake.buildPreset);
+
+  context.cmake.configurePreset = "configure-$BuildType$";
+  context.cmake.buildPreset = "build-firmware";
+  EXPECT_TRUE(ProcessOutputFilenames(context));
+
+  struct FailureCase {
+    string configure;
+    string build;
+    string error;
+  };
+  const FailureCase cases[] = {
+    { "$UNKNOWN$", "build-firmware", "unknown access sequence: 'UNKNOWN'" },
+    { "configure-firmware", "$SELF$", "unknown access sequence: 'SELF'" },
+    { "configure-firmware", "build-$BuildType", "malformed access sequence" },
+    { "$EMPTY$", "build-firmware", "requires both 'configure' and 'build' names" },
+    { "configure-firmware", "$EMPTY$", "requires both 'configure' and 'build' names" },
+    { "configure-$BuildType$", "build-in-source",
+      "refers to configure preset 'configure-in-source', expected 'configure-firmware'" },
+  };
+  StdStreamRedirect streamRedirect;
+  for (const auto& [configure, build, error] : cases) {
+    SCOPED_TRACE(error);
+    context.cmake.configurePreset = configure;
+    context.cmake.buildPreset = build;
+    streamRedirect.ClearStringStreams();
+    EXPECT_FALSE(ProcessOutputFilenames(context));
+    EXPECT_NE(string::npos, streamRedirect.GetErrorString().find(error));
+  }
+}
+
 TEST_F(ProjMgrWorkerUnitTests, CmakePresetUnknownGeneratorRequiresImages) {
   const string source = testoutput_folder + "/CmakePresetUnknownGeneratorRequiresImages";
   ASSERT_TRUE(RteFsUtils::CreateTextFile(source + "/CMakePresets.json", R"({
