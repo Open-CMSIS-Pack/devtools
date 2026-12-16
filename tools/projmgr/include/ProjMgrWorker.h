@@ -1387,8 +1387,9 @@ protected:
   void UpdateMisc(std::vector<MiscItem>& vec, const std::string& compiler);
   void AddMiscUniquely(MiscItem& dst, std::vector<std::vector<MiscItem>*>& srcVec);
   void AddMiscUniquely(MiscItem& dst, std::vector<MiscItem>& srcVec);
-  bool AddGroup(const GroupNode& src, std::vector<GroupNode>& dst, ContextItem& context, const std::string root);
-  bool AddFile(const FileNode& src, std::vector<FileNode>& dst, ContextItem& context, const std::string root);
+  bool AddGroup(const GroupNode& src, std::vector<GroupNode>& dst, ContextItem& context,
+    const std::string& root, const GeneratorOptionsItem* generator = nullptr, bool defaultInclude = true);
+  bool AddFile(const FileNode& src, GroupNode& dst, ContextItem& context, const std::string& root, bool includeSources);
   bool AddComponent(const ComponentItem& src, const std::string& layer, std::vector<std::pair<ComponentItem,
     std::string>>& dst, TypePair type, ContextItem& context, bool ignoreDuplicates = false);
   void GetDeviceItem(const std::string& element, DeviceItem& device) const;
@@ -1434,6 +1435,7 @@ protected:
   bool GetGeneratorDir(const RteGenerator* generator, ContextItem& context, const std::string& layer, std::string& genDir);
   bool GetGeneratorOptions(ContextItem& context, const std::string& layer, GeneratorOptionsItem& options);
   bool GetExtGeneratorOptions(ContextItem& context, const std::string& layer, GeneratorOptionsItem& options);
+  static const GeneratorOptionsItem* GetLayerGenerator(const ContextItem& context, const std::string& path);
   bool AddPackRequirements(ContextItem& context, const std::vector<PackItem>& packRequirements);
   void InsertPackRequirements(const std::vector<PackItem>& src, std::vector<PackItem>& dst, std::string base);
   void CheckTypeFilterSpelling(const TypeFilter& typeFilter);

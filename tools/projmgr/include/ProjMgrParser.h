@@ -383,6 +383,7 @@ struct GeneratorOptionsItem {
   std::string path;
   std::string name;
   std::string map;
+  std::string buildScope;
   bool operator<(const GeneratorOptionsItem& item) const {
     return (this->id < item.id) || (this->path < item.path) || (this->name < item.name);
   }
@@ -531,6 +532,8 @@ struct GroupNode {
   std::vector<GroupNode> groups;
   BuildType build;
   TypeFilter type;
+  std::string buildScope;
+  bool hasExcludedSources = false;
 };
 
 /**

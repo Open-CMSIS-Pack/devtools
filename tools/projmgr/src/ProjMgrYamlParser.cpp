@@ -877,6 +877,7 @@ bool ProjMgrYamlParser::ParseGroups(const YAML::Node& parent, const string& file
         return false;
       }
       ParseString(groupEntry, YAML_GROUP, groupItem.group);
+      ParseString(groupEntry, YAML_BUILDSCOPE, groupItem.buildScope);
       ParseVectorOrString(groupEntry, YAML_FORCOMPILER, groupItem.forCompiler);
       if (!ParseBuildType(groupEntry, file, groupItem.build)) {
         return false;
@@ -1627,6 +1628,7 @@ const set<string> layersKeys = {
 
 const set<string> groupsKeys = {
   YAML_GROUP,
+  YAML_BUILDSCOPE,
   YAML_FORCONTEXT,
   YAML_NOTFORCONTEXT,
   YAML_FORCOMPILER,

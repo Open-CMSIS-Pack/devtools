@@ -201,14 +201,8 @@ void ProjMgrCbuild::SetComponentFilesNode(YAML::Node node, const ContextItem* co
     // Default behavior:
     // - executable build: include component source files
     // - library    build: exclude component source files
-    bool includeComponentSourceFiles = !context->outputTypes.lib.on;
-    const string& buildScope = context->components.at(componentId).item->buildScope;
-    if (buildScope == "include") {
-      includeComponentSourceFiles = true;
-    }
-    else if (buildScope == "exclude") {
-      includeComponentSourceFiles = false;
-    }
+    const auto& buildScope = context->components.at(componentId).item->buildScope;
+    const bool includeComponentSourceFiles = ProjMgrUtils::IncludeSources(buildScope, !context->outputTypes.lib.on);
 
     for (const auto& [file, attr, category, language, scope, version, select] : context->componentFiles.at(componentId)) {
       // Skip source files if build-scope excludes them
@@ -369,12 +363,13 @@ void ProjMgrCbuild::SetPacksNode(YAML::Node node, const ContextItem* context) {
 
 void ProjMgrCbuild::SetGroupsNode(YAML::Node node, const ContextItem* context, const vector<GroupNode>& groups) {
   for (const auto& group : groups) {
-    if (group.files.empty() && group.groups.empty()) {
+    if (group.files.empty() && group.groups.empty() && !group.hasExcludedSources) {
       continue;
     }
     YAML::Node groupNode;
     SetNodeValue(groupNode[YAML_GROUP], group.group);
     SetControlsNode(groupNode, context, group.build);
+    SetNodeValue(groupNode[YAML_BUILDSCOPE], group.buildScope);
     SetFilesNode(groupNode[YAML_FILES], context, group.files);
     SetGroupsNode(groupNode[YAML_GROUPS], context, group.groups);
     node.push_back(groupNode);
