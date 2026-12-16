@@ -17,6 +17,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 class CSConfig;
 class DecodeTree;
@@ -123,9 +124,10 @@ public:
   /**
    * @brief Attaches the one raw-frame monitor supported by a formatted tree.
    * @param frameMonitor Monitor receiving deformatter observations.
+   * @param excluded Configured ETM IDs intentionally omitted from decoding and skip accounting.
    * @throws OpenCsdTreeSessionError If this is not a formatted tree or attachment fails.
    */
-  void attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor);
+  void attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor, std::vector<std::uint8_t> excluded = {});
   /** @brief Binds an immutable 32-bit image accessor whose reads include the source Trace ID. */
   void addTraceIdMemoryAccessor(Fn_MemAccID_CB callback, const void* context);
   /**

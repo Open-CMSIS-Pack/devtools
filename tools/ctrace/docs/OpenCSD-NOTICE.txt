@@ -1,8 +1,8 @@
-OpenCSD 1.8.3
+OpenCSD 1.9.0
 https://github.com/Linaro/OpenCSD
 
 The ctrace executable incorporates OpenCSD source code from the pinned
-revision with a local fix for an empty ITM unsynchronized-data buffer access.
+revision with seven local patches to the ITM, ETM and shared decoder code.
 The following copyright notices are retained from the pinned
 OpenCSD source tree (capitalization and punctuation are preserved):
 

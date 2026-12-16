@@ -223,10 +223,22 @@ public:
     return rows;
   }
 
+  std::vector<const EtmTraceEvent*> instructions(std::optional<std::uint8_t> id = std::nullopt) const
+  {
+    std::vector<const EtmTraceEvent*> rows;
+    for (const auto* record : etm(std::nullopt, id)) {
+      if (record->opcode) {
+        EXPECT_TRUE(record->packet.empty());
+        rows.push_back(record);
+      }
+    }
+    return rows;
+  }
+
   std::vector<std::uint64_t> pcs(std::optional<std::uint8_t> id = std::nullopt) const
   {
     std::vector<std::uint64_t> values;
-    for (const auto* record : etm("INSTRUCTION", id)) {
+    for (const auto* record : instructions(id)) {
       require(record->pc.has_value(), "instruction row has a PC");
       values.push_back(*record->pc);
     }
@@ -301,37 +313,31 @@ TEST(CtraceUnitTests, testEtmTracePacketModeNeedsNoImageForEitherProtocol)
     const auto bytes = core == EtmCore::CortexM4 ? EtmTraceFixture::m4({0x88U, 0x66U})
       : EtmTraceFixture::m7({0xf7U, 0x2dU, 0x01U});
     fixture.run({EtmTraceFixture::source(core, 6U)}, EtmOutputMode::Packets, {{6U, bytes}});
-    const auto atoms = fixture.etm(core == EtmCore::CortexM4 ? "p_hdr" : "atom_f1");
+    const auto atoms = fixture.etm(core == EtmCore::CortexM4 ? "P_HDR" : "I_ATOM_F1");
     ASSERT_EQ(atoms.size(), 1U);
     EXPECT_EQ(atoms.front()->packetBytes, core == EtmCore::CortexM4 ? EtmTraceFixture::Bytes{0x88U}
                                                                  : EtmTraceFixture::Bytes{0xf7U});
     EXPECT_EQ(atoms.front()->packetSize, 1U);
     EXPECT_FALSE(atoms.front()->pc);
-    EXPECT_TRUE(atoms.front()->execution.empty());
+    EXPECT_FALSE(atoms.front()->opcode);
     EXPECT_TRUE(fixture.pcs().empty());
     EXPECT_EQ(fixture.issues(), 0U);
     EXPECT_TRUE(fixture.diagnostics.events().empty());
   }
 }
 
-TEST(CtraceUnitTests, testEtmTraceInstructionsWithoutImageRetainPacketsAndOneWarning)
+TEST(CtraceUnitTests, testEtmTraceEventOnlyNeedsNoImageInPcMode)
 {
-  for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
-    EtmTraceFixture fixture;
-    const auto bytes = core == EtmCore::CortexM4 ? EtmTraceFixture::m4({0x88U, 0x66U})
-      : EtmTraceFixture::m7({0xf7U, 0x2dU, 0x01U});
-    fixture.run({EtmTraceFixture::source(core, 6U)}, EtmOutputMode::Instructions, {{6U, bytes}});
-    const auto atoms = fixture.etm(core == EtmCore::CortexM4 ? "p_hdr" : "atom_f1");
-    ASSERT_EQ(atoms.size(), 1U);
-    EXPECT_TRUE(EtmTraceFixture::field(*atoms.front(), "record", "packet"));
-    EXPECT_TRUE(EtmTraceFixture::field(*atoms.front(), "reason", "no_image"));
-    EXPECT_TRUE(EtmTraceFixture::field(*atoms.front(), "packet_bytes", core == EtmCore::CortexM4 ? "88" : "f7"));
-    EXPECT_TRUE(fixture.pcs().empty());
-    EXPECT_EQ(fixture.issues(), 0U);
-    ASSERT_EQ(fixture.diagnostics.events().size(), 1U);
-    EXPECT_EQ(fixture.diagnostics.singleEvent().severity, DiagnosticSink::Severity::Warning);
-    EXPECT_EQ(fixture.diagnostics.singleEvent().impact, DiagnosticSink::Impact::NonFailing);
-  }
+  EtmTraceFixture fixture;
+  auto source = EtmTraceFixture::source(EtmCore::CortexM4, 6U);
+  source.eventOnly = true;
+  source.haltRefs = {"tracehalt#0"};
+  fixture.run({source}, EtmOutputMode::Instructions, {{6U, {0U, 0U, 0U, 0U, 0U, 0x80U, 0x0cU}}});
+  EXPECT_EQ(fixture.etm("TRIGGER").size(), 1U) << fixture.summary();
+  EXPECT_EQ(fixture.etm("").size(), 1U);
+  EXPECT_TRUE(fixture.pcs().empty());
+  EXPECT_EQ(fixture.issues(), 0U);
+  EXPECT_TRUE(fixture.diagnostics.events().empty());
 }
 
 TEST(CtraceUnitTests, testEtmTraceAbsentSourcesDoNotReportMissingSynchronization)
@@ -364,7 +370,7 @@ TEST(CtraceUnitTests, testEtmTraceM4TerminalPendingRangeIsWithheld)
     fixture.run({EtmTraceFixture::source(EtmCore::CortexM4, 6U, image)}, EtmOutputMode::Instructions,
                  {{6U, EtmTraceFixture::m4({0x88U})}}, chunk);
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-    const auto terminal = fixture.etm("eo_trace");
+    const auto terminal = fixture.etm("EO_TRACE");
     ASSERT_EQ(terminal.size(), 1U);
     EXPECT_TRUE(EtmTraceFixture::field(*terminal.front(), "unresolved", "1"));
     EXPECT_TRUE(EtmTraceFixture::field(*terminal.front(), "pending_ranges", "1"));
@@ -379,7 +385,7 @@ TEST(CtraceUnitTests, testEtmTraceM4ContinuationConfirmsBothPackedAtoms)
   fixture.run({EtmTraceFixture::source(EtmCore::CortexM4, 6U, image)}, EtmOutputMode::Instructions,
                {{6U, EtmTraceFixture::m4({0x88U, 0x66U})}});
   EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x1002U}));
-  const auto terminal = fixture.etm("eo_trace");
+  const auto terminal = fixture.etm("EO_TRACE");
   ASSERT_EQ(terminal.size(), 1U);
   EXPECT_FALSE(EtmTraceFixture::field(*terminal.front(), "unresolved", "1"));
   EXPECT_EQ(fixture.issues(), 0U);
@@ -392,11 +398,11 @@ TEST(CtraceUnitTests, testEtmTraceM4CancellationRetainsOnlyConfirmedPrefixAndCan
   fixture.run({EtmTraceFixture::source(EtmCore::CortexM4, 6U, image)}, EtmOutputMode::Instructions,
                {{6U, EtmTraceFixture::m4({0x88U, 0x95U, 0x49U, 0x3eU})}});
   EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-  const auto canceled = fixture.etm("branch_address");
+  const auto canceled = fixture.etm("BRANCH_ADDRESS");
   ASSERT_EQ(canceled.size(), 1U);
   EXPECT_TRUE(EtmTraceFixture::field(*canceled.front(), "cancel_previous", "1"));
   EXPECT_EQ(canceled.front()->packetBytes, (EtmTraceFixture::Bytes{0x95U, 0x49U, 0x3eU}));
-  EXPECT_EQ(fixture.etm("exception").size(), 1U);
+  EXPECT_EQ(fixture.etm("EXCEPTION").size(), 1U);
   EXPECT_EQ(fixture.issues(), 0U);
 }
 
@@ -407,9 +413,10 @@ TEST(CtraceUnitTests, testEtmTraceM7ExplicitCommitProducesExactImageEndInstructi
   fixture.run({EtmTraceFixture::source(EtmCore::CortexM7, 7U, image)}, EtmOutputMode::Instructions,
                {{7U, EtmTraceFixture::m7({0xf7U, 0x2dU, 0x01U})}});
   EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-  ASSERT_EQ(fixture.etm("INSTRUCTION").size(), 1U);
-  EXPECT_EQ(fixture.etm("INSTRUCTION").front()->value, 0x4770U);
-  EXPECT_EQ(fixture.etm("INSTRUCTION").front()->execution, "executed");
+  const auto instructions = fixture.instructions();
+  ASSERT_EQ(instructions.size(), 1U);
+  EXPECT_EQ(instructions.front()->opcode, 0x4770U);
+  EXPECT_EQ(instructions.front()->value, 3U);
   EXPECT_EQ(fixture.issues(), 0U);
 }
 
@@ -433,7 +440,7 @@ TEST(CtraceUnitTests, testEtmTraceAbortDoesNotFlushM4PendingTail)
   fixture.run({EtmTraceFixture::source(EtmCore::CortexM4, 6U, image)}, EtmOutputMode::Instructions,
                {{6U, EtmTraceFixture::m4({0x88U})}}, 65536U, std::nullopt, false);
   EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-  EXPECT_TRUE(fixture.etm("eo_trace").empty());
+  EXPECT_TRUE(fixture.etm("EO_TRACE").empty());
   EXPECT_EQ(fixture.issues(), 0U);
 }
 
@@ -451,10 +458,12 @@ TEST(CtraceUnitTests, testEtmTraceMixedItmAndEtmSourcesUseProcessorLocalImages)
                 {7U, EtmTraceFixture::m7({0xf7U, 0x2dU, 0x01U})}}, 16U, 8U);
   EXPECT_EQ(fixture.pcs(6U), (std::vector<std::uint64_t>{0x1000U}));
   EXPECT_EQ(fixture.pcs(7U), (std::vector<std::uint64_t>{0x1000U}));
-  ASSERT_EQ(fixture.etm("INSTRUCTION", 6U).size(), 1U);
-  ASSERT_EQ(fixture.etm("INSTRUCTION", 7U).size(), 1U);
-  EXPECT_EQ(fixture.etm("INSTRUCTION", 6U).front()->value, 0xbf00U);
-  EXPECT_EQ(fixture.etm("INSTRUCTION", 7U).front()->value, 0x4770U);
+  const auto m4 = fixture.instructions(6U);
+  const auto m7 = fixture.instructions(7U);
+  ASSERT_EQ(m4.size(), 1U);
+  ASSERT_EQ(m7.size(), 1U);
+  EXPECT_EQ(m4.front()->opcode, 0xbf00U);
+  EXPECT_EQ(m7.front()->opcode, 0x4770U);
   unsigned softwareRows = 0U;
   for (const auto& event : fixture.output.events()) {
     if (const auto* software = traceEventPayload<SoftwareTraceEvent>(event)) {
@@ -482,19 +491,22 @@ TEST(CtraceUnitTests, testEtmTraceM4ImageGapPreservesPrefixAndResumesAtKnownCode
                  {{6U, bytes}}, chunk);
     SCOPED_TRACE(fixture.summary());
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U}));
-    const auto gap = fixture.etm("addr_nacc");
+    const auto gap = fixture.etm("ADDR_NACC");
     ASSERT_EQ(gap.size(), 1U);
     EXPECT_EQ(gap.front()->address, 0x1002U);
-    const auto fallback = fixture.etm("p_hdr");
+    const auto fallback = fixture.etm("P_HDR");
     ASSERT_EQ(fallback.size(), 1U);
     EXPECT_EQ(fallback.front()->packetBytes, (EtmTraceFixture::Bytes{0x88U}));
-    EXPECT_TRUE(EtmTraceFixture::field(*fallback.front(), "reason", "image_gap"));
-    EXPECT_TRUE(EtmTraceFixture::field(*fallback.front(), "partial", "1"));
+    EXPECT_TRUE(EtmTraceFixture::field(*fallback.front(), "image_gap", "1"));
+    const auto records = fixture.etm();
+    EXPECT_EQ(std::count_if(records.begin(), records.end(), [](const auto* row) {
+      return EtmTraceFixture::field(*row, "image_gap", "1");
+    }), 1);
     bool emittedPrefix = false;
     std::optional<std::uint64_t> prefixOrigin;
     for (const auto& event : fixture.output.events()) {
       const auto* record = traceEventPayload<EtmTraceEvent>(event);
-      if (record && record->packet == "INSTRUCTION" && record->pc == 0x1000U) {
+      if (record && record->opcode && record->pc == 0x1000U) {
         emittedPrefix = true;
         prefixOrigin = event.index;
       }
@@ -542,7 +554,7 @@ TEST(CtraceUnitTests, testEtmTraceInvalidPacketPreservesEarlierConfirmedRanges)
       EtmOutputMode::Instructions, {{6U, EtmTraceFixture::m4({0x84U, 0x66U, 0x34U})}}, chunk));
     SCOPED_TRACE(fixture.summary());
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-    EXPECT_FALSE(fixture.etm("reserved").empty());
+    EXPECT_FALSE(fixture.etm("I_RESERVED").empty());
     EXPECT_GT(fixture.issues(), 0U);
     EXPECT_NE(fixture.summary().find("did not regain complete synchronization"), std::string::npos);
   }
@@ -572,7 +584,7 @@ TEST(CtraceUnitTests, testEtmTraceTruncatedPacketRetainsStatusBytesAndConfirmedP
       EtmOutputMode::Instructions, {{6U, bytes}}));
     SCOPED_TRACE(fixture.summary());
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
-    const auto incomplete = fixture.etm("incomplete_eot");
+    const auto incomplete = fixture.etm(core == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT");
     ASSERT_EQ(incomplete.size(), 1U);
     EXPECT_EQ(incomplete.front()->packetBytes, (EtmTraceFixture::Bytes{0x95U}));
     EXPECT_TRUE(EtmTraceFixture::field(*incomplete.front(), "record", "status"));
@@ -619,8 +631,8 @@ TEST(CtraceUnitTests, testEtmTraceIncompleteEndStillFinalizesBufferedItmEvents)
       SCOPED_TRACE(fixture.summary());
       EXPECT_EQ(fixture.result.bytesIn, raw.size());
       EXPECT_EQ(fixture.pcs(6U), (std::vector<std::uint64_t>{0x1000U}));
-      EXPECT_EQ(fixture.etm("incomplete_eot", 6U).size(), 1U);
-      EXPECT_TRUE(fixture.etm("eo_trace", 6U).empty());
+      EXPECT_EQ(fixture.etm(core == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U).size(), 1U);
+      EXPECT_TRUE(fixture.etm("EO_TRACE", 6U).empty());
       EXPECT_GT(fixture.issues(6U), 0U);
       EXPECT_EQ(fixture.issues(8U), 0U);
       unsigned softwareRows = 0U;
@@ -722,8 +734,8 @@ TEST(CtraceUnitTests, testEtmTraceSourceFailurePreservesOtherSourcesConfirmedPre
     SCOPED_TRACE(fixture.summary());
     EXPECT_EQ(fixture.pcs(6U), (std::vector<std::uint64_t>{0x1000U}));
     EXPECT_EQ(fixture.pcs(7U), (std::vector<std::uint64_t>{0x1000U}));
-    EXPECT_FALSE(fixture.etm("reserved", 6U).empty());
-    EXPECT_TRUE(fixture.etm("reserved", 7U).empty());
+    EXPECT_FALSE(fixture.etm("I_RESERVED", 6U).empty());
+    EXPECT_TRUE(fixture.etm("I_RESERVED", 7U).empty());
   }
 }
 
@@ -762,8 +774,8 @@ TEST(CtraceUnitTests, testEtmTraceRejectsForeignLoggerAndSupportsSourceLocalReco
 {
   EtmTraceFixture fixture;
   EtmAdapterCallbacks callbacks;
-  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U)},
-                          EtmOutputMode::Packets, fixture.output, fixture.diagnostics);
+  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U, fixture.image({0U, 0xbfU}))},
+                          EtmOutputMode::Instructions, fixture.output, fixture.diagnostics);
   ocsdDefaultErrorLogger foreignLogger;
   EXPECT_THROW((OpenCsdFormattedItmSession({EtmTraceFixture::route(6U)}, callbacks, foreignLogger,
       callbacks, {}, {}, &decoder)), std::invalid_argument);
@@ -790,8 +802,8 @@ TEST(CtraceUnitTests, testEtmTraceShortFeedFromBlockedItmConsumerIsInputFatal)
   EtmTraceFixture fixture;
   EtmAdapterCallbacks callbacks;
   callbacks.response = OCSD_RESP_WAIT;
-  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U)},
-                          EtmOutputMode::Packets, fixture.output, fixture.diagnostics);
+  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U, fixture.image({0U, 0xbfU}))},
+                          EtmOutputMode::Instructions, fixture.output, fixture.diagnostics);
   OpenCsdErrorController errors;
   OpenCsdFormattedItmSession session({EtmTraceFixture::route(6U), EtmTraceFixture::route(7U)},
                                      callbacks, errors, callbacks, {}, {}, &decoder);
@@ -868,8 +880,8 @@ TEST(CtraceUnitTests, testEtmTraceRejectsReorderedElementsAfterConfirmedPrefix)
   EtmTraceFixture fixture;
   EtmAdapterCallbacks callbacks;
   OpenCsdErrorController errors;
-  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U)},
-                          EtmOutputMode::Packets, fixture.output, fixture.diagnostics);
+  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U, fixture.image({0U, 0xbfU}))},
+                          EtmOutputMode::Instructions, fixture.output, fixture.diagnostics);
   OpenCsdFormattedItmSession session({EtmTraceFixture::route(6U)}, callbacks, errors, callbacks, {}, {}, &decoder);
   decoder.beginOperation();
   OcsdTraceElement element;
@@ -922,9 +934,9 @@ TEST(CtraceUnitTests, testEtmTraceReplayFailureDoesNotSuppressAnotherSourceOrCle
     bool failClose = false;
     unsigned closes = 0U;
     EtmTraceDecoder::StorageOptions storage{0U, [&] { return std::make_unique<EtmCloseFailingSpool>(failClose, closes); }};
-    EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U),
-                              EtmTraceFixture::source(EtmCore::CortexM7, 7U)},
-                             EtmOutputMode::Packets, output, diagnostics, storage);
+    EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U, fixture.image({0U, 0xbfU})),
+                              EtmTraceFixture::source(EtmCore::CortexM7, 7U, fixture.image({0x70U, 0x47U}))},
+                             EtmOutputMode::Instructions, output, diagnostics, storage);
     OpenCsdFormattedItmSession session({EtmTraceFixture::route(6U), EtmTraceFixture::route(7U)},
                                        callbacks, errors, callbacks, {}, {}, &decoder);
     decoder.beginOperation();
@@ -965,4 +977,99 @@ TEST(CtraceUnitTests, testEtmTraceInitialUnsynchronizedBytesAreNonfailingAfterSy
   ASSERT_EQ(fixture.diagnostics.events().size(), 1U);
   EXPECT_EQ(fixture.diagnostics.singleEvent().severity, DiagnosticSink::Severity::Info);
   EXPECT_EQ(fixture.diagnostics.singleEvent().impact, DiagnosticSink::Impact::NonFailing);
+}
+
+TEST(CtraceUnitTests, testEtmFullDecoderUsesPacketEventsAndTimestampExactlyOnce)
+{
+  for (const auto chunk : {16U, 65536U}) {
+    EtmTraceFixture fixture;
+    auto source = EtmTraceFixture::source(EtmCore::CortexM7, 7U, fixture.image({0x70U, 0x47U}));
+    source.haltRefs = {"tracehalt#0"};
+    fixture.run({source}, EtmOutputMode::Instructions,
+                {{7U, EtmTraceFixture::m7({0x75U, 0x03U, 0x80U, 0x20U, 0x0cU, 0xf7U, 0x2dU, 1U})}}, chunk);
+    SCOPED_TRACE(fixture.summary());
+    EXPECT_EQ(fixture.etm("I_EVENT").size(), 2U);
+    EXPECT_TRUE(fixture.etm("EVENT").empty());
+    EXPECT_EQ(fixture.etm("I_TIMESTAMP").size(), 1U);
+    EXPECT_TRUE(fixture.etm("TIMESTAMP").empty());
+    EXPECT_EQ(fixture.etm("CYCLE_COUNT").size(), 1U);
+    const auto& events = fixture.output.events();
+    EXPECT_EQ(std::count_if(events.begin(), events.end(), [](const auto& event) {
+      return isTraceEvent<GlobalTimestampTraceEvent>(event);
+    }), 1);
+    EXPECT_EQ(std::count_if(events.begin(), events.end(), [](const auto& event) {
+      const auto* row = traceEventPayload<EtmTraceEvent>(event);
+      return row && row->trigger;
+    }), 1);
+  }
+}
+
+TEST(CtraceUnitTests, testEtmAttachedAndStandaloneCyclesFollowTheirAssociatedOutput)
+{
+  EtmTraceFixture fixture;
+  EtmAdapterCallbacks callbacks;
+  OpenCsdErrorController errors;
+  EtmTraceDecoder decoder({EtmTraceFixture::source(EtmCore::CortexM4, 6U, fixture.image({0U, 0xbfU}))},
+                          EtmOutputMode::Instructions, fixture.output, fixture.diagnostics);
+  OpenCsdFormattedItmSession session({EtmTraceFixture::route(6U)}, callbacks, errors, callbacks, {}, {}, &decoder);
+  decoder.beginOperation();
+  OcsdTraceElement element;
+  element.init();
+  element.elem_type = OCSD_GEN_TRC_ELEM_INSTR_RANGE;
+  element.isa = ocsd_isa_thumb2;
+  element.st_addr = 0x1000U;
+  element.en_addr = 0x1002U;
+  element.num_instr_range = 1U;
+  element.last_instr_sz = 2U;
+  element.last_instr_exec = 1U;
+  element.setCycleCount(12U);
+  decoder.element(10U, 6U, element);
+  element.init();
+  element.elem_type = OCSD_GEN_TRC_ELEM_CYCLE_COUNT;
+  element.setCycleCount(7U);
+  decoder.element(11U, 6U, element);
+  ASSERT_EQ(decoder.completeOperation(OCSD_RESP_CONT), OCSD_RESP_CONT);
+  decoder.finish(true);
+  const auto rows = fixture.etm();
+  ASSERT_EQ(rows.size(), 3U);
+  EXPECT_TRUE(rows[0]->packet.empty());
+  EXPECT_EQ(rows[0]->pc, 0x1000U);
+  EXPECT_EQ(rows[0]->opcode, 0xbf00U);
+  EXPECT_EQ(rows[1]->packet, "CYCLE_COUNT");
+  EXPECT_EQ(rows[1]->value, 12U);
+  EXPECT_EQ(rows[2]->packet, "CYCLE_COUNT");
+  EXPECT_EQ(rows[2]->value, 7U);
+  for (const auto& event : fixture.output.events()) {
+    EXPECT_FALSE(event.tcyc);
+  }
+}
+
+TEST(CtraceUnitTests, testEtmTraceOnSelectorReplacesTheGenericNotification)
+{
+  EtmTraceFixture fixture;
+  auto source = EtmTraceFixture::source(EtmCore::CortexM7, 7U, fixture.image({0x70U, 0x47U}));
+  auto bytes = EtmTraceFixture::m7({0xf7U, 0x2dU, 1U});
+  bytes.insert(bytes.begin() + 15, 0x04U);
+  fixture.run({source}, EtmOutputMode::Instructions, {{7U, bytes}});
+  SCOPED_TRACE(fixture.summary());
+  EXPECT_EQ(fixture.etm("I_TRACE_ON").size(), 1U);
+  EXPECT_TRUE(fixture.etm("TRACE_ON").empty());
+  EXPECT_EQ(fixture.pcs().size(), 1U);
+}
+
+TEST(CtraceUnitTests, testEtmUnassignedTriggerAndEventOnlyRecovery)
+{
+  for (const auto chunk : {16U, 65536U}) {
+    EtmTraceFixture fixture;
+    auto source = EtmTraceFixture::source(EtmCore::CortexM4, 6U);
+    source.eventOnly = true;
+    const EtmTraceFixture::Bytes bytes{0U, 0U, 0U, 0U, 0U, 0x80U, 0x0cU, 0x34U,
+                                       0U, 0U, 0U, 0U, 0U, 0x80U, 0x0cU};
+    fixture.run({source}, EtmOutputMode::Instructions, {{6U, bytes}}, chunk);
+    SCOPED_TRACE(fixture.summary());
+    EXPECT_EQ(fixture.etm("TRIGGER").size(), 2U);
+    EXPECT_TRUE(fixture.etm("").empty());
+    EXPECT_EQ(fixture.etm("I_RESERVED").size(), 1U);
+    EXPECT_GT(fixture.issues(), 0U);
+  }
 }

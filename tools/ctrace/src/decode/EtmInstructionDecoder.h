@@ -12,6 +12,7 @@
 #include "EtmTraceEvent.h"
 #include "opencsd/trc_gen_elem_types.h"
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -35,7 +36,7 @@ public:
   /** @brief Emits a complete, prevalidated range, or no rows when code is unavailable.
    *
    * Invalid ranges throw before emission. Validation reads the owned image in a
-   * first pass, so retained memory does not grow with the range size. The caller
+   * first pass and reuses up to 16 validated opcodes for short ranges. The caller
    * supplies only decoder-confirmed ranges and handles output callback errors.
    */
   ExpandResult expand(const ocsd_generic_trace_elem& range,
@@ -60,7 +61,8 @@ private:
   };
 
   std::optional<Instruction> read(std::uint64_t address, ocsd_isa isa) const;
-  ExpandResult validate(const ocsd_generic_trace_elem& range) const;
+  using InstructionBuffer = std::array<Instruction, 16U>;
+  ExpandResult validate(const ocsd_generic_trace_elem& range, InstructionBuffer& buffer) const;
   EtmTraceEvent classify(const ocsd_generic_trace_elem& range, std::uint64_t pc,
                          const Instruction& instruction, bool last);
   void reset(bool forgetContext = false);

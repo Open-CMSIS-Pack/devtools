@@ -46,7 +46,7 @@ diff --git a/decoder/include/common/ocsd_dcd_mngr.h b/decoder/include/common/ocs
  
      // set the configuration
 -    TrcPktProcBase<P,Pt,Pc> *pProcBase = dynamic_cast< TrcPktProcBase<P,Pt,Pc> *>(pkt_proc);       
-+    TrcPktProcBase<P,Pt,Pc> *pProcBase = dynamic_cast< TrcPktProcBase<P,Pt,Pc> *>(pkt_proc.get());       
++    TrcPktProcBase<P,Pt,Pc> *pProcBase = dynamic_cast< TrcPktProcBase<P,Pt,Pc> *>(pkt_proc.get());
      if(pProcBase == 0)
          return OCSD_ERR_INVALID_PARAM_TYPE;
  
@@ -71,7 +71,7 @@ diff --git a/decoder/include/common/ocsd_dcd_mngr.h b/decoder/include/common/ocs
  
          // get the decoder base
 -        TrcPktDecodeBase<P,Pc> *pBase = dynamic_cast< TrcPktDecodeBase<P,Pc> *>(pkt_dcd);       
-+        TrcPktDecodeBase<P,Pc> *pBase = dynamic_cast< TrcPktDecodeBase<P,Pc> *>(pkt_dcd.get());       
++        TrcPktDecodeBase<P,Pc> *pBase = dynamic_cast< TrcPktDecodeBase<P,Pc> *>(pkt_dcd.get());
          if(pBase == 0)
              return OCSD_ERR_INVALID_PARAM_TYPE;
  

@@ -127,7 +127,7 @@ EtmInstructionDecoder::read(std::uint64_t address, ocsd_isa isa) const
 }
 
 EtmInstructionDecoder::ExpandResult
-EtmInstructionDecoder::validate(const ocsd_generic_trace_elem& range) const
+EtmInstructionDecoder::validate(const ocsd_generic_trace_elem& range, InstructionBuffer& buffer) const
 {
   const auto start = static_cast<std::uint64_t>(range.st_addr);
   const auto end = static_cast<std::uint64_t>(range.en_addr);
@@ -156,16 +156,20 @@ EtmInstructionDecoder::validate(const ocsd_generic_trace_elem& range) const
     if (pc + instruction->size == end && instruction->size != range.last_instr_sz) {
       throw std::runtime_error(formatMessage(MessageId::EtmInstructionFinalSizeInvalid));
     }
+    const auto next = pc + instruction->size;
+    ++count;
+    if (count > range.num_instr_range ||
+        static_cast<std::uint64_t>(range.num_instr_range) - count > (end - next) / alignment ||
+        (static_cast<std::uint64_t>(range.num_instr_range) - count) * 4U < end - next) {
+      throw std::runtime_error(formatMessage(MessageId::EtmInstructionRangeCountInvalid));
+    }
     if (!instruction->complete) {
       return ExpandResult::Unavailable;
     }
-    pc += instruction->size;
-    ++count;
-    if (count > range.num_instr_range ||
-        static_cast<std::uint64_t>(range.num_instr_range) - count > (end - pc) / alignment ||
-        (static_cast<std::uint64_t>(range.num_instr_range) - count) * 4U < end - pc) {
-      throw std::runtime_error(formatMessage(MessageId::EtmInstructionRangeCountInvalid));
+    if (range.num_instr_range <= buffer.size()) {
+      buffer[count - 1U] = *instruction;
     }
+    pc = next;
   }
   // At pc == end, the remaining-byte checks above require exactly zero remaining instructions.
   return ExpandResult::Complete;
@@ -176,14 +180,16 @@ EtmTraceEvent EtmInstructionDecoder::classify(const ocsd_generic_trace_elem& ran
 {
   EtmTraceEvent event;
   event.core = m_core;
-  event.packet = "INSTRUCTION";
   event.pc = pc;
-  event.value = instruction.opcode;
+  constexpr std::uint8_t failed = 0x00U;
+  constexpr std::uint8_t executed = 0x01U;
+  constexpr std::uint8_t branchTaken = 0x03U;
+  constexpr std::uint8_t unknown = 0xffU;
+  event.opcode = instruction.opcode;
   event.opcodeBytes = instruction.size;
   m_exceptionEntryPending = false;
   if (!m_qualified || range.isa != ocsd_isa_thumb2) {
-    event.execution = "unknown";
-    event.fields.emplace_back("execution_basis", "predicate_analysis_profile_unqualified");
+    event.value = unknown;
     reset();
     return event;
   }
@@ -199,44 +205,23 @@ EtmTraceEvent EtmInstructionDecoder::classify(const ocsd_generic_trace_elem& ran
     (!narrow && (opcode & 0xf800d000U) == 0xf0008000U && (opcode & 0x03800000U) != 0x03800000U);
   const bool branch = last && (range.last_i_type == OCSD_INSTR_BR || range.last_i_type == OCSD_INSTR_BR_INDIRECT);
   const bool taken = range.last_instr_exec != 0U;
-  const char* basis;
+  const auto passed = branch && taken ? branchTaken : executed;
   if (cbz) {
-    event.execution = "executed";
-    basis = "CBZ_CBNZ_comparison";
+    // CBZ and CBNZ perform the comparison even when the branch is not taken.
+    event.value = passed;
   } else if (m_core == EtmCore::CortexM4 && last) {
-    event.execution = taken ? "executed" : "not_executed";
-    basis = "etmv3_atom_predicate";
+    event.value = taken ? passed : failed;
   } else if (conditionalBranch) {
-    event.execution = branch ? (taken ? "executed" : "not_executed") : "unknown";
-    basis = branch ? "conditional_branch_predicate" : "missing_branch_outcome";
+    event.value = branch ? (taken ? passed : failed) : unknown;
   } else if (branch && taken) {
-    event.execution = "executed";
-    basis = "branch_taken";
+    event.value = branchTaken;
   } else if (branch) {
-    if (m_unknownRemaining == 0U && m_itRemaining != 0U) {
-      event.execution = "not_executed";
-      basis = "IT_branch_predicate_failed";
-    } else {
-      event.execution = "unknown";
-      basis = "branch_predicate_context_unavailable";
-    }
-  } else if (last && !taken) {
-    event.execution = "unknown";
-    basis = "nonbranch_last_flag_unqualified";
-  } else if (it) {
-    event.execution = "executed";
-    basis = "IT_instruction";
-  } else if (m_unknownRemaining != 0U) {
-    event.execution = "unknown";
-    basis = "IT_state_unavailable";
-  } else if (m_itRemaining != 0U) {
-    event.execution = "unknown";
-    basis = "IT_predicate_not_traced";
+    event.value = m_unknownRemaining == 0U && m_itRemaining != 0U ? failed : unknown;
+  } else if ((last && !taken) || (!it && (m_unknownRemaining != 0U || m_itRemaining != 0U))) {
+    event.value = unknown;
   } else {
-    event.execution = "executed";
-    basis = "unpredicated_path";
+    event.value = executed;
   }
-  event.fields.emplace_back("execution_basis", basis);
   m_nextPc = pc + instruction.size;
   if (it) {
     unsigned mask = opcode & 0xfU;
@@ -265,16 +250,17 @@ EtmInstructionDecoder::ExpandResult
 EtmInstructionDecoder::expand(const ocsd_generic_trace_elem& range,
                                const std::function<void(EtmTraceEvent)>& emit)
 {
-  const auto result = validate(range);
+  InstructionBuffer buffer;
+  const auto result = validate(range, buffer);
   if (result == ExpandResult::Unavailable) {
     reset(true);
     return result;
   }
   std::uint64_t pc = range.st_addr;
   const auto end = static_cast<std::uint64_t>(range.en_addr);
-  while (pc < end) {
-    const auto instruction = read(pc, range.isa);
-    // Both passes read the same owned image; the caller cannot mutate it here.
+  for (std::uint32_t index = 0U; index < range.num_instr_range; ++index) {
+    const auto instruction = range.num_instr_range <= buffer.size()
+        ? std::optional<Instruction>{buffer[index]} : read(pc, range.isa);
     if (!instruction || !instruction->complete) {
       throw std::runtime_error(formatMessage(MessageId::EtmInstructionImageChanged));
     }

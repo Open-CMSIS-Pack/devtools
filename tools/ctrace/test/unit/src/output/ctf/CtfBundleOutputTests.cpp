@@ -156,7 +156,7 @@ TEST(CtraceUnitTests, testCtfBundlePlanForwardsTypeExcludedEtmRoutesAndKeepsItm)
     output.start();
     EtmTraceEvent instruction;
     instruction.core = core;
-    instruction.packet = "INSTRUCTION";
+    instruction.pc = 0x1000U;
     output.writeEvent(onRoute(TraceEvent{instruction}, etmRoute));
     output.writeEvent(onRoute(issuePacket(TraceIssueCode::OpenCsdDecodeError), etmRoute));
     output.writeEvent(onRoute(softwarePacket(1U, 1U, 0x5aU), itmRoute));

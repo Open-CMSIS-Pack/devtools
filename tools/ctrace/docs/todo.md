@@ -1,37 +1,36 @@
 # ctrace TODO
 
-## DWT
+## CMSIS-Toolbox integration
 
-- [ ] Preserve logical DWT reference and setup identities when expanding comparator index arrays.
-- [ ] Complete Armv7-M linked-comparator, range, and value-match decoding.
-- [ ] Resolve programmable PMU event-counter names from trace-run configuration.
+- [ ] Validate M4 and M7 conversion in ctrace with generated `ctrace-run.yml` files. Check the
+      [decoder configuration][config], image bindings, Trace IDs, start/stop, halt and supported timing features.
+- [ ] Document [packet fallback during image gaps][gaps] in the CMSIS-Toolbox specification.
 
-## Inputs and time correlation
+## Other ctrace work
 
-- [ ] Align caller-facing transport format/framing with the outcome of
-      [cmsis-toolbox #699](https://github.com/Open-CMSIS-Pack/cmsis-toolbox/pull/699), also tracked by
-      [vscode-cmsis-debugger #1150](https://github.com/Open-CMSIS-Pack/vscode-cmsis-debugger/issues/1150).
-      Replace the provisional `trace-format` override while keeping trace communication separate from trace-source setup.
-- [ ] Align the published CTF bundle path with ctrace's `<solution-set>.<channel>.ctf` naming, including single-input runs.
-- [ ] Support FSYNC and FSYNC+HSYNC formatted input after a public framing contract is specified.
-- [ ] Define cross-stream clock correlation and offsets once a common producer time reference is available.
-- [ ] Add per-clock-domain Trace Compass bundles/experiments for uncorrelated streams when required.
+### Inputs and time correlation
 
-## Additional decoders
+- [ ] Add FSYNC and FSYNC+HSYNC once the framing contract is published.
+      See [cmsis-toolbox #699][format] and [debugger #1150][framing].
+- [ ] Derive stream offsets where a shared time reference exists. For independent clocks, support separate
+      Trace Compass experiments per clock domain when needed.
+- [ ] Document the existing ITM/DWT path `<solution-set>.<channel>.ctf` in the CMSIS-Toolbox specification.
 
-- [x] Implement ETM YAML metadata and validate the [M4/M7 replay examples](examples/README.md) on macOS arm64 Debug.
-- [ ] Migrate ETM CLI, CSV and missing-image behavior to the
-      [updated contract](instruction-trace-design.md#1-status-and-scope), including output-interface validation.
-- [ ] Complete start/stop/halt loopback and sink-trigger output using the retained metadata selectors.
-- [ ] Add ETE/PTM instruction trace decoding and output in its own PR.
-- [ ] Add MTB instruction trace decoding and output in its own PR.
-- [ ] Add Event Recorder decoding and output when it enters the implementation scope.
+### Decoders
 
-## Dependencies and release
+- [ ] Complete Armv7-M DWT linked-comparator, range and value matching. Verify reference and setup identities
+      after comparator expansion.
+- [ ] Resolve programmable PMU counter names from trace metadata.
+- [ ] Add ETE/PTM and MTB in separate PRs. Defer Event Recorder decoding until it enters scope.
 
-- [ ] Qualify ETM YAML metadata on Linux and the full platform CI matrix.
-- [ ] Replace private OpenCSD `common/` and `interfaces/` headers with supported public APIs.
-- [ ] Track all [local OpenCSD patches](opencsd-issues.md) upstream; update the pin and remove each patch after
-      the corresponding upstream correction is qualified.
-- [ ] Decide the signing, macOS notarization, and SBOM requirements for production releases. The release archive
-      already includes `SHA256SUMS` for its binaries and license material.
+### OpenCSD and release
+
+- [ ] Replace private OpenCSD `common/` and `interfaces/` headers with public APIs.
+- [ ] Track [local patches](opencsd-patches.md#maintenance-across-upstream-revisions) upstream and rerun the
+      [issue reproductions](opencsd-issues.md) on each OpenCSD update.
+- [ ] Decide production signing, macOS notarization and SBOM requirements.
+
+[gaps]: instruction-trace-design.md#confirmed-results-and-image-gaps
+[config]: instruction-trace-design.md#31-source-configuration
+[format]: https://github.com/Open-CMSIS-Pack/cmsis-toolbox/pull/699
+[framing]: https://github.com/Open-CMSIS-Pack/vscode-cmsis-debugger/issues/1150

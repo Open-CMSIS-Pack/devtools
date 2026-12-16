@@ -102,6 +102,7 @@ TEST(CtraceUnitTests, TraceRunReaderParsesConsumedFields)
 {
   TraceRunFixture file("ctrace-run-reader-consumed-fields-test");
   const auto config = file.read(R"yml(ctrace-run:
+  generated-by: pyTS test
   trace-format: formatted
   ctrace-setup:
     - pname: core0
@@ -125,6 +126,7 @@ TEST(CtraceUnitTests, TraceRunReaderParsesConsumedFields)
       stream: 2
       index: 0
       address: 0x20000100
+      symbol-file: ../symbols/Core.axf
       data-type: signed
       size: 1
       label: Current
@@ -132,9 +134,13 @@ TEST(CtraceUnitTests, TraceRunReaderParsesConsumedFields)
   ASSERT_EQ(config.references.size(), 2U);
   EXPECT_EQ(config.references[0].ref, "core0/itm");
   EXPECT_EQ(config.references[1].ref, "core0/data#0");
+  EXPECT_EQ(config.generatedBy, "pyTS test");
+  EXPECT_EQ(config.references[1].symbolFile, "../symbols/Core.axf");
   ASSERT_EQ(config.setups.size(), 1U);
 
   const auto meta = CtraceRunMeta::fromConfig(config);
+  EXPECT_EQ(meta.generatedBy(), config.generatedBy);
+  EXPECT_TRUE(meta.images().empty());
   ASSERT_EQ(meta.routes().size(), 1U);
   EXPECT_EQ(meta.routes().front().timestampClockHz, std::optional<std::uint64_t>(400000000U));
   EXPECT_EQ(meta.routes().front().timestampPrescaler, 4U);
@@ -155,6 +161,8 @@ TEST(CtraceUnitTests, TraceRunReaderParsesConsumedFields)
   EXPECT_EQ(dwt.dataSize, 1U);
   EXPECT_EQ(dwt.address, std::optional<std::uint64_t>(0x20000100U));
   EXPECT_EQ(dwt.label, std::optional<std::string>("Current"));
+  EXPECT_EQ(dwt.symbolFile, config.references[1].symbolFile);
+  EXPECT_FALSE(itm.symbolFile.has_value());
 }
 
 TEST(CtraceUnitTests, TraceRunReaderAcceptsScalarAndArrayIndexNotation)
@@ -382,7 +390,9 @@ TEST(CtraceUnitTests, TraceRunReaderRejectsMalformedReferenceContainers)
 {
   TraceRunFixture file("ctrace-run-reader-reference-container-errors-test");
   expectReadError(file, "ctrace-run: {}\n", "missing required 'ctrace-refs' array");
-  expectReadError(file, "ctrace-run:\n  ctrace-refs: null\n", "'ctrace-refs' must be an array");
+  expectReadError(file, "ctrace-run:\n  generated-by: []\n  ctrace-refs: []\n", "'generated-by' must be a scalar string");
+  expectReadError(file, "ctrace-run:\n  ctrace-refs: [{ref: data#0, type: dwt, symbol-file: {}}]\n",
+                  "'symbol-file' must be a scalar string");
   expectReadError(file, "ctrace-run:\n  ctrace-refs: {}\n", "'ctrace-refs' must be an array");
   expectReadError(file, "ctrace-run:\n  ctrace-refs: []\n  ctrace-refs: []\n", "map keys must be unique");
   expectReadError(file, "ctrace-run:\n  ctrace-refs: [invalid]\n", "each 'ctrace-refs' entry must be a map");
@@ -1028,6 +1038,7 @@ TEST(CtraceUnitTests, TraceRunReaderRetainsUnconsumedProcessorIdentitiesForEtmBi
       SCOPED_TRACE(namedImage);
       const auto config = file.read(std::string(R"yml(ctrace-run:
   trace-format: formatted
+  ctrace-disable:
   ctrace-setup:
     - pname: CM4
       instructions:
@@ -1089,8 +1100,8 @@ TEST(CtraceUnitTests, TraceRunReaderMatchesInstructionConditionsToTheirParentSet
   ctrace-setup:
     - pname: core
       instructions:
-        start: [{pc: 0x1000}]
-        stop: [{pc: 0x2000}]
+        start: [{location: 0x1000, access: X, size: 4}]
+        stop: [{location: 0x2000, access: X, size: 4}]
   ctrace-refs:
     - {ref: core/instructions:start#0, pname: core, type: dwt, stream: 1, index: 0}
     - {ref: core/instructions:stop#0, pname: core, type: dwt, stream: 1, index: 1}
@@ -1204,53 +1215,46 @@ TEST(CtraceUnitTests, TraceRunReaderAcceptsUnnamedSingleProcessorEtmMetadata)
   EXPECT_FALSE(config.references.front().processorName.has_value());
   EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-disable: []\n  ctrace-refs: []\n").disableRegisters.empty());
   EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-refs: []\n").disableRegisters.empty());
+  EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-disable:\n  ctrace-refs:\n").references.empty());
+  EXPECT_TRUE(file.read("ctrace-run:\n  ctrace-disable: []\n  ctrace-refs: null\n").references.empty());
+  expectReadError(file, "ctrace-run:\n  ctrace-refs: [{ref: instructions, type: etmv3, stream: 1}]\n",
+                  "missing required 'ctrace-disable'");
+  expectReadError(file, "ctrace-run:\n  ctrace-refs: [{ref: tracehalt#0, type: trigger}]\n",
+                  "missing required 'ctrace-disable'");
 }
 
-TEST(CtraceUnitTests, TraceRunReaderRetainsStartStopAndTraceHaltSelectors)
+TEST(CtraceUnitTests, TraceRunReaderConfiguresTraceHaltWithAndWithoutDwtMatchPackets)
 {
-  TraceRunFixture file("ctrace-run-reader-etm-selectors-test");
-  const auto config = file.read(R"yml(ctrace-run:
-  ctrace-refs:
-    - {ref: instructions:start#0, type: dwt, index: [0, 1]}
-    - ref: instructions:start#0
-      type: etmv3
-      stream: 1
-      packet: [I_SYNC, I_SYNC_CYCLE]
-      index: 1
-      regs:
-        - {name: ETMv3_ETMTESSEICR, value: 1, mask: 1}
-    - ref: instructions:stop#0
-      type: etmv3
-      stream: 1
-      regs:
-        - {name: ETMv3_ETMTESSEICR, value: 0x20000, mask: 0x20000}
-    - ref: tracehalt#0
-      type: etmv4
-      stream: 2
-      packet: I_EVENT
-      index: [0, 1]
-      label: capture stop
-      warning: [limited, experimental]
-    - ref: tracehalt#0
-      type: trigger
-      label: sink stop
-      regs:
-        - {name: ETMv4_TRCEVENTCTL1R, value: 0x800, mask: 0x800}
-)yml");
-  ASSERT_EQ(config.references.size(), 5U);
-  EXPECT_EQ(config.references[0].indices, (std::vector<std::uint32_t>{0U, 1U}));
-  EXPECT_EQ(config.references[1].packets, (std::vector<std::string>{"I_SYNC", "I_SYNC_CYCLE"}));
-  EXPECT_EQ(config.references[1].indices, (std::vector<std::uint32_t>{1U}));
-  EXPECT_TRUE(config.references[2].packets.empty());
-  EXPECT_EQ(config.references[1].stream, config.references[2].stream);
-  EXPECT_EQ(config.references[3].packets, (std::vector<std::string>{"I_EVENT"}));
-  EXPECT_EQ(config.references[3].indices, (std::vector<std::uint32_t>{0U, 1U}));
-  EXPECT_EQ(config.references[3].warning, (std::vector<std::string>{"limited", "experimental"}));
-  EXPECT_EQ(config.references[3].label, std::optional<std::string>("capture stop"));
-  EXPECT_FALSE(config.references[4].stream.has_value());
-  EXPECT_EQ(config.references[4].label, std::optional<std::string>("sink stop"));
-  ASSERT_EQ(config.references[4].registers.size(), 1U);
-  EXPECT_EQ(config.references[4].registers[0].mask, 0x800U);
+  const auto example = std::filesystem::path{CTRACE_TEST_DATA_DIR} / "etm-conditions" / "TraceHalt.ctrace-run.yml";
+  auto config = YmlTraceRunConfigReader{}.read(example.string());
+  EXPECT_FALSE(config.traceFormat.has_value());
+  ASSERT_EQ(config.references.size(), 3U);
+  EXPECT_EQ(config.references[0].indices, (std::vector<std::uint32_t>{2U}));
+  EXPECT_EQ(config.references[0].symbolFile, "../symbols/control.axf");
+  EXPECT_EQ(config.references[0].address, 0x24000030U);
+  EXPECT_EQ(config.references[1].warning, (std::vector<std::string>{"limited", "experimental"}));
+  EXPECT_FALSE(config.references[2].stream.has_value());
+  EXPECT_EQ(config.references[2].label, "sink stop");
+  ASSERT_EQ(config.references[2].registers.size(), 3U);
+  EXPECT_EQ(config.references[2].registers.back().mask, 0x800U);
+
+  config.traceFormat = TraceRunFormat::Formatted;
+  const auto withMatch = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(withMatch.routes().size(), 2U);
+  ASSERT_EQ(sourceCount(withMatch), 2U);
+  EXPECT_EQ(sourceAt(withMatch, 1).type, "dwt");
+  EXPECT_EQ(sourceAt(withMatch, 1).source, 2U);
+  EXPECT_EQ(sourceAt(withMatch, 1).symbolFile, "../symbols/control.axf");
+
+  config.references[0].stream.reset();
+  const auto meta = CtraceRunMeta::fromConfig(config);
+  ASSERT_EQ(meta.routes().size(), 1U);
+  ASSERT_TRUE(meta.routes()[0].etmDecoder.has_value());
+  EXPECT_EQ(meta.routes()[0].etmDecoder->registers.at("TRCCONFIGR"), 1U);
+  ASSERT_EQ(sourceCount(meta), 1U);
+  EXPECT_EQ(sourceAt(meta, 0).packets, (std::vector<std::string>{"I_EVENT"}));
+  EXPECT_EQ(sourceAt(meta, 0).indices, (std::vector<std::uint32_t>{0U}));
+  EXPECT_EQ(sourceAt(meta, 0).label, "capture stop");
 }
 
 TEST(CtraceUnitTests, TraceRunReaderValidatesCapabilityAndRegisterFieldShapes)
@@ -1313,12 +1317,12 @@ TEST(CtraceUnitTests, TraceRunReaderValidatesEtmStreamAndPacketSelectors)
 {
   TraceRunFixture file("ctrace-run-reader-etm-selector-errors-test");
   const auto document = [](const std::string& fields) {
-    return "ctrace-run:\n  ctrace-refs:\n    - ref: instructions\n      type: etmv4\n" + fields;
+    return "ctrace-run:\n  ctrace-disable:\n  ctrace-refs:\n    - ref: instructions\n      type: etmv4\n" + fields;
   };
   expectReadError(file, document(""), "ETM references require 'stream'");
   expectReadError(file, document("      stream: null\n"), "ETM references require 'stream'");
   expectReadError(file, document("      stream: []\n"), "'stream' must be a scalar unsigned integer");
-  for (const auto packet : {"{}", "[]", "''", "[null]", "['']", "[I_EVENT, {}]"}) {
+  for (const auto packet : {"null", "{}", "[]", "''", "[null]", "['']", "[I_EVENT, {}]"}) {
     EXPECT_FALSE(file.error(document(std::string("      stream: 18\n      packet: ") + packet + "\n")).empty());
   }
   expectReadError(file, "ctrace-run:\n  ctrace-refs: [{ref: itm, type: itm, index: 0, packet: I_EVENT}]\n",
@@ -1326,4 +1330,49 @@ TEST(CtraceUnitTests, TraceRunReaderValidatesEtmStreamAndPacketSelectors)
   expectReadError(file, document("      stream: 18\n      index: [0, -1]\n"), "unsigned integer in range");
   expectReadError(file, document("      stream: 18\n      regs: [{name: ETMv4_TRCCONFIGR, value: 0, mask: []}]\n"),
                   "'regs.mask' must be a scalar unsigned integer");
+}
+
+TEST(CtraceUnitTests, TraceRunReaderChecksEtmPacketNamesAndConditionSelectors)
+{
+  TraceRunFixture file("ctrace-run-reader-etm-selector-rules");
+  const auto document = [](const std::string& fields) {
+    return "ctrace-run:\n  ctrace-disable:\n  ctrace-refs:\n    - {" + fields + "}\n";
+  };
+  for (const auto* fields : {
+           "ref: instructions:start#2, type: etmv3, stream: 1, packet: [I_SYNC_CYCLE, I_SYNC], index: [1]",
+           "ref: instructions:start#0, type: etmv4, stream: 1, packet: [I_TRACE_ON]",
+           "ref: instructions:stop#3, type: etmv4, stream: 1",
+           "ref: tracehalt#0, type: etmv3, stream: 1, packet: TRIGGER",
+           "ref: tracehalt#12, type: etmv4, stream: 1, packet: I_EVENT, index: 0",
+           "ref: instructions, type: etmv3, stream: 1, packet: [TIMESTAMP, P_HDR]",
+           "ref: instructions, type: etmv4, stream: 1, packet: [I_TIMESTAMP, I_ATOM_F6]",
+           "ref: instructions, type: etmv3, stream: 1, packet: I_SYNC, index: [0, 3]",
+           "ref: instructions, type: etmv4, stream: 1, packet: I_EVENT, index: [1, 2]"}) {
+    SCOPED_TRACE(fields);
+    EXPECT_EQ(file.read(document(fields)).references.size(), 1U);
+  }
+  const std::vector<std::pair<std::string, std::string>> invalid{
+      {"ref: instructions, type: etmv3, stream: 1, packet: I_EVENT", "unknown etmv3 packet 'I_EVENT'"},
+      {"ref: instructions, type: etmv4, stream: 1, packet: [I_TIMESTAMP, BAD_NAME]", "unknown etmv4 packet 'BAD_NAME'"},
+      {"ref: instructions, type: etmv4, stream: 1, packet: I_EVENT, index: 99", "event number from 0 to 3"},
+      {"ref: instructions, type: etmv4, stream: 1, index: 0", "invalid 'packet' or 'index'"},
+      {"ref: instructions, type: etmv4, stream: 1, packet: I_TIMESTAMP, index: 1", "invalid 'packet' or 'index'"},
+      {"ref: instructions:start#0, type: etmv3, stream: 1", "expected packet [I_SYNC, I_SYNC_CYCLE] and index 1"},
+      {"ref: instructions:start#0, type: etmv3, stream: 1, packet: [I_SYNC, I_SYNC], index: 1", "expected packet"},
+      {"ref: instructions:start#0, type: etmv3, stream: 1, packet: [I_SYNC, I_SYNC_CYCLE], index: 0", "and index 1"},
+      {"ref: instructions:start#0, type: etmv4, stream: 1, packet: I_TRACE_ON, index: 0", "without an index"},
+      {"ref: instructions:stop#0, type: etmv3, stream: 1, packet: TRIGGER", "expected no packet or index"},
+      {"ref: instructions:stop#0, type: etmv4, stream: 1, index: 1", "expected no packet or index"},
+      {"ref: tracehalt#1, type: etmv3, stream: 1, packet: TRIGGER, index: 0", "expected packet TRIGGER"},
+      {"ref: tracehalt#1, type: etmv4, stream: 1, packet: I_EVENT", "expected packet I_EVENT and index 0"},
+      {"ref: CM7/tracehalt#0, type: etmv4, stream: 1, packet: I_EVENT, index: [0, 1]", "and index 0"},
+      {"ref: tracehalt#0, type: etmv4, stream: 1, packet: I_EVENT, index: [0, null]", "unsigned integer"},
+      {"ref: tracehalt#0, type: etmv4, stream: 1, packet: I_EVENT, index: []", "nonempty list"},
+      {"ref: instructions:stop#0, type: etmv4, stream: 1, index: null", "nonempty list"},
+      {"ref: tracehalt#0, type: trigger, stream: 1", "must not declare 'stream'"},
+      {"ref: tracehalt#0, type: trigger, index: 0", "must not declare 'index'"},
+  };
+  for (const auto& [fields, expected] : invalid) {
+    expectReadError(file, document(fields), expected);
+  }
 }

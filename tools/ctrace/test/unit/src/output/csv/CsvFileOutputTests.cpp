@@ -105,7 +105,7 @@ TEST(CtraceUnitTests, testCsvFileOutputCriteria)
 
   ASSERT_TRUE(
       (readTestTextFile(outputPath.path()) ==
-       "cycles,stream,type,index,value,pc,address,note\n,2,itm,1,0x41,,,\n,2,itm,0,0x41,,,\n"))
+       "cycles,stream,type,packet,index,value,pc,address,opcode,note\n,2,itm,,1,0x41,,,,\n,2,itm,,0,0x41,,,,\n"))
       << "CsvFileOutput criteria mismatch";
 
   const TemporaryTestPath errorOutputPath("ctrace-filtered-errors.csv");
@@ -113,7 +113,7 @@ TEST(CtraceUnitTests, testCsvFileOutputCriteria)
   errorOutput.start();
   errorOutput.writeEvent(issuePacket(TraceIssueCode::DecodeError, "decoder warning", TraceIssueSeverity::Warning));
   errorOutput.stop();
-  ASSERT_TRUE(readTestTextFile(errorOutputPath.path()).find(",,error,,,,,Trace decode error\n") != std::string::npos)
+  ASSERT_TRUE(readTestTextFile(errorOutputPath.path()).find(",,error,,,,,,,Trace decode error\n") != std::string::npos)
       << "the error selector must include warning-severity decoder issue packets";
 }
 
@@ -136,12 +136,12 @@ TEST(CtraceUnitTests, testCsvFileOutputRetainsAllByteSkipReasonsOutsideSelection
 
   const auto lines = readTestLines(temporaryPath.path());
   ASSERT_EQ(lines.size(), 7U);
-  EXPECT_EQ(lines[1], ",,info,,,,,5 bytes skipped: no source ID");
-  EXPECT_EQ(lines[2], ",0,info,,,,,6 bytes skipped: null source ID");
-  EXPECT_EQ(lines[3], ",127,info,,,,,7 bytes skipped: reserved source ID");
-  EXPECT_EQ(lines[4], ",42,info,,,,,8 bytes skipped: unconfigured source ID");
-  EXPECT_EQ(lines[5], ",1,info,,,,,9 bytes skipped: no SYNC");
-  EXPECT_EQ(lines[6], ",7,itm,1,0x41,,,");
+  EXPECT_EQ(lines[1], ",,info,,,,,,,5 bytes skipped: no source ID");
+  EXPECT_EQ(lines[2], ",0,info,,,,,,,6 bytes skipped: null source ID");
+  EXPECT_EQ(lines[3], ",127,info,,,,,,,7 bytes skipped: reserved source ID");
+  EXPECT_EQ(lines[4], ",42,info,,,,,,,8 bytes skipped: unconfigured source ID");
+  EXPECT_EQ(lines[5], ",1,info,,,,,,,9 bytes skipped: no SYNC");
+  EXPECT_EQ(lines[6], ",7,itm,,1,0x41,,,,");
 }
 
 TEST(CtraceUnitTests, testCsvFileOutputRetainsRawTailOutsideSelection)
@@ -159,8 +159,8 @@ TEST(CtraceUnitTests, testCsvFileOutputRetainsRawTailOutsideSelection)
 
   const auto lines = readTestLines(temporaryPath.path());
   ASSERT_EQ(lines.size(), 3U);
-  EXPECT_EQ(lines[1], ",7,itm,1,0x41,,,");
-  EXPECT_EQ(lines[2], ",,error,,,,,Incomplete formatter frame at end of file; discarded bytes: 3");
+  EXPECT_EQ(lines[1], ",7,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",,error,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 3");
 }
 
 TEST(CtraceUnitTests, testCsvFileOutputMatchesSpecification)
@@ -190,12 +190,12 @@ TEST(CtraceUnitTests, testCsvFileOutputMatchesSpecification)
   const auto lines = readTestLines(csvPath);
 
   ASSERT_TRUE(lines.size() == 6U) << "CSV specification row count mismatch";
-  ASSERT_TRUE(lines[0] == "cycles,stream,type,index,value,pc,address,note") << "CSV specification header mismatch";
-  ASSERT_TRUE(lines[1] == "949338400,,dwt,2,0xfffffdf9,0x08001234,0xfdf9,") << "CSV DWT row schema mismatch";
-  ASSERT_TRUE(lines[2] == "950364820,,exception,11,0x1,,,") << "CSV exception state schema mismatch";
-  ASSERT_TRUE(lines[3] == "950364900,,pcsample,,,0x08000100,,") << "CSV PC-sample row schema mismatch";
-  EXPECT_EQ(lines[4], "950365000,,pcsample,,,,,CPU Sleeping");
-  EXPECT_EQ(lines[5], "950365100,,pcsample,,,,,Trace prohibited");
+  ASSERT_TRUE(lines[0] == "cycles,stream,type,packet,index,value,pc,address,opcode,note") << "CSV specification header mismatch";
+  ASSERT_TRUE(lines[1] == "949338400,,dwt,,2,0xfffffdf9,0x08001234,0xfdf9,,") << "CSV DWT row schema mismatch";
+  ASSERT_TRUE(lines[2] == "950364820,,exception,,11,0x1,,,,") << "CSV exception state schema mismatch";
+  ASSERT_TRUE(lines[3] == "950364900,,pcsample,,,,0x08000100,,,") << "CSV PC-sample row schema mismatch";
+  EXPECT_EQ(lines[4], "950365000,,pcsample,,,,,,,CPU Sleeping");
+  EXPECT_EQ(lines[5], "950365100,,pcsample,,,,,,,Trace prohibited");
 }
 
 TEST(CtraceUnitTests, testCsvFileOutputPreservesInterleavedRouteOrderAndOnlyWritesArchitecturalIds)
@@ -215,11 +215,11 @@ TEST(CtraceUnitTests, testCsvFileOutputPreservesInterleavedRouteOrderAndOnlyWrit
 
   const auto lines = readTestLines(temporaryPath.path());
   ASSERT_EQ(lines.size(), 5U);
-  EXPECT_EQ(lines[0], "cycles,stream,type,index,value,pc,address,note");
-  EXPECT_EQ(lines[1], ",7,itm,1,0x41,,,");
-  EXPECT_EQ(lines[2], ",2,itm,2,0x42,,,");
-  EXPECT_EQ(lines[3], ",7,itm,3,0x43,,,");
-  EXPECT_EQ(lines[4], ",,itm,4,0x44,,,");
+  EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,opcode,note");
+  EXPECT_EQ(lines[1], ",7,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",2,itm,,2,0x42,,,,");
+  EXPECT_EQ(lines[3], ",7,itm,,3,0x43,,,,");
+  EXPECT_EQ(lines[4], ",,itm,,4,0x44,,,,");
 }
 
 TEST(CtraceUnitTests, testCsvFileOutputWritesTraceIssues)
@@ -237,11 +237,11 @@ TEST(CtraceUnitTests, testCsvFileOutputWritesTraceIssues)
   const auto lines = readTestLines(csvPath);
 
   ASSERT_TRUE(lines.size() == 3U) << "CSV issue row count mismatch";
-  ASSERT_TRUE(lines[0] == "cycles,stream,type,index,value,pc,address,note") << "CSV issue header mismatch";
+  ASSERT_TRUE(lines[0] == "cycles,stream,type,packet,index,value,pc,address,opcode,note") << "CSV issue header mismatch";
   ASSERT_TRUE(
-      (lines[1] == "1234,,overflow,,,,,Trace overflow; timestamp discontinuity"))
+      (lines[1] == "1234,,overflow,,,,,,,Trace overflow; timestamp discontinuity"))
       << "CSV overflow issue row mismatch";
-  ASSERT_TRUE(lines[2] == "1235,,error,,,,,ITM data loss")
+  ASSERT_TRUE(lines[2] == "1235,,error,,,,,,,ITM data loss")
       << "CSV data-loss issue row mismatch";
 }
 
@@ -411,8 +411,8 @@ TEST(CtraceUnitTests, testCsvFileOutputRetainsFilteredPrefixAndGlobalDecodeAbort
 
     const auto lines = readTestLines(outputPath.path());
     ASSERT_EQ(lines.size(), 3U);
-    EXPECT_EQ(lines[1], selectErrors ? ",7,error,,,,,Trace decode error" : ",7,itm,1,0x41,,,");
-    EXPECT_EQ(lines[2], ",,error,,,,,Decode aborted; trace incomplete");
+    EXPECT_EQ(lines[1], selectErrors ? ",7,error,,,,,,,Trace decode error" : ",7,itm,,1,0x41,,,,");
+    EXPECT_EQ(lines[2], ",,error,,,,,,,Decode aborted; trace incomplete");
   }
 }
 
@@ -439,29 +439,21 @@ TEST(CtraceUnitTests, testCsvFileOutputReportsFailureWritingOrClosingDecodeAbort
 
 TEST(CtraceUnitTests, testCsvFileOutputKeepsConfiguredEtmSchemaWhenFilteredAndOnAbort)
 {
-  for (const auto mode : {EtmOutputMode::Instructions, EtmOutputMode::Packets}) {
-    const TemporaryTestPath outputPath("ctrace-etm-filtered-partial.csv");
-    CsvFileOutput output(outputPath.path(), TraceSelection{{"itm"}, {3U}}, mode);
-    output.start();
-    EtmTraceEvent record;
-    record.packet = "p_hdr";
-    record.packetSize = 1U;
-    record.packetBytes = {0x88U};
-    output.writeEvent(onStream(TraceEvent{record}, 34U));
-    output.writeEvent(onStream(softwarePacket(1U, 1U, 0x41U), 3U));
-    const TraceDecodeAbort failure{16U, "fatal decoder error"};
-    output.stop(&failure);
-    output.stop(&failure);
-    const auto lines = readTestLines(outputPath.path());
-    ASSERT_EQ(lines.size(), 3U);
-    if (mode == EtmOutputMode::Instructions) {
-      EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,execution,note");
-      EXPECT_EQ(lines[1], ",3,itm,,1,0x41,,,,");
-      EXPECT_EQ(lines[2], ",,error,,,,,,,Decode aborted; trace incomplete");
-    } else {
-      EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note");
-      EXPECT_EQ(lines[1], ",3,itm,,1,0x41,,,,,");
-      EXPECT_EQ(lines[2], ",,error,,,,,,,,Decode aborted; trace incomplete");
-    }
-  }
+  const TemporaryTestPath outputPath("ctrace-etm-filtered-partial.csv");
+  CsvFileOutput output(outputPath.path(), TraceSelection{{"itm"}, {3U}});
+  output.start();
+  EtmTraceEvent record;
+  record.packet = "P_HDR";
+  record.packetSize = 1U;
+  record.packetBytes = {0x88U};
+  output.writeEvent(onStream(TraceEvent{record}, 34U));
+  output.writeEvent(onStream(softwarePacket(1U, 1U, 0x41U), 3U));
+  const TraceDecodeAbort failure{16U, "fatal decoder error"};
+  output.stop(&failure);
+  output.stop(&failure);
+  const auto lines = readTestLines(outputPath.path());
+  ASSERT_EQ(lines.size(), 3U);
+  EXPECT_EQ(lines[0], "cycles,stream,type,packet,index,value,pc,address,opcode,note");
+  EXPECT_EQ(lines[1], ",3,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",,error,,,,,,,Decode aborted; trace incomplete");
 }

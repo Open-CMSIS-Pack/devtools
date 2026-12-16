@@ -68,7 +68,7 @@ public:
     return decoder.expand(element, [this](EtmTraceEvent event) { rows.push_back(std::move(event)); });
   }
 
-  void expect(const Bytes& bytes, const std::string& execution, const std::string& basis,
+  void expect(const Bytes& bytes, std::uint8_t expected,
               std::optional<bool> branch = std::nullopt, bool lastExecuted = true)
   {
     load(bytes, pc);
@@ -83,8 +83,8 @@ public:
     const auto before = rows.size();
     ASSERT_EQ(expand(element), EtmInstructionDecoder::ExpandResult::Complete);
     ASSERT_EQ(rows.size(), before + 1U);
-    EXPECT_EQ(rows.back().execution, execution);
-    EXPECT_EQ(rows.back().fields, (std::vector<std::pair<std::string, std::string>>{{"execution_basis", basis}}));
+    EXPECT_EQ(rows.back().value, expected);
+    EXPECT_TRUE(rows.back().fields.empty());
     pc += static_cast<std::uint32_t>(bytes.size());
   }
 
@@ -152,16 +152,17 @@ TEST(CtraceUnitTests, testEtmInstructionRangeMixedWidthsAndOwnedOpcodes)
   ASSERT_EQ(fixture.expand(range), EtmInstructionDecoder::ExpandResult::Complete);
   ASSERT_EQ(fixture.rows.size(), 3U);
   EXPECT_EQ(fixture.rows[0].pc, 0x1000U);
-  EXPECT_EQ(fixture.rows[0].value, 0xbf00U);
+  EXPECT_EQ(fixture.rows[0].opcode, 0xbf00U);
   EXPECT_EQ(fixture.rows[0].opcodeBytes, 2U);
   EXPECT_EQ(fixture.rows[1].pc, 0x1002U);
-  EXPECT_EQ(fixture.rows[1].value, 0xe92d41f0U);
+  EXPECT_EQ(fixture.rows[1].opcode, 0xe92d41f0U);
   EXPECT_EQ(fixture.rows[1].opcodeBytes, 4U);
   EXPECT_EQ(fixture.rows[2].pc, 0x1006U);
   for (const auto& row : fixture.rows) {
-    EXPECT_EQ(row.packet, "INSTRUCTION");
+    EXPECT_TRUE(row.packet.empty());
+    EXPECT_TRUE(row.fields.empty());
     EXPECT_EQ(row.core, EtmCore::CortexM7);
-    EXPECT_EQ(row.execution, "executed");
+    EXPECT_EQ(row.value, row.pc == 0x1006U ? 3U : 1U);
     EXPECT_FALSE(row.address);
     EXPECT_FALSE(row.exception);
     EXPECT_FALSE(row.packetSize);
@@ -172,7 +173,7 @@ TEST(CtraceUnitTests, testEtmInstructionRangeMixedWidthsAndOwnedOpcodes)
 TEST(CtraceUnitTests, testEtmInstructionRangeCompleteThumb16AtImageEnd)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x00U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
+  fixture.expect({0x00U, 0xb1U}, 0x01U, false);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionRangeRecognizesAllThumb32Prefixes)
@@ -217,7 +218,7 @@ TEST(CtraceUnitTests, testEtmInstructionRangeAdjacentImagesCompleteOneThumb32)
   EXPECT_EQ(fixture.expand(EtmInstructionFixture::range(0x1000U, 0x1004U, 1U, 4U)),
             EtmInstructionDecoder::ExpandResult::Complete);
   ASSERT_EQ(fixture.rows.size(), 1U);
-  EXPECT_EQ(fixture.rows.front().value, 0xe92d41f0U);
+  EXPECT_EQ(fixture.rows.front().opcode, 0xe92d41f0U);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionRangeRejectsMalformedBoundsCountAndFinalSize)
@@ -287,11 +288,11 @@ TEST(CtraceUnitTests, testEtmInstructionCbzCbnzCompareOnBothBranchOutcomes)
   for (const bool taken : {false, true}) {
     for (const auto opcode : EtmInstructionFixture::Bytes{0xb1U, 0xb9U}) {
       EtmInstructionFixture fixture;
-      fixture.expect({0U, opcode}, "executed", "CBZ_CBNZ_comparison", taken);
+      fixture.expect({0U, opcode}, taken ? 0x03U : 0x01U, taken);
       if (taken) {
         fixture.pc += 0x100U;
       }
-      fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+      fixture.expect({0U, 0x46U}, 0x01U);
     }
   }
 }
@@ -302,11 +303,11 @@ TEST(CtraceUnitTests, testEtmInstructionConditionalBranchesUsePredicateOutcome)
          EtmInstructionFixture::Bytes{0x27U, 0xd1U}, {0x00U, 0xf0U, 0x00U, 0x80U}}) {
     for (const bool taken : {false, true}) {
       EtmInstructionFixture fixture;
-      fixture.expect(bytes, taken ? "executed" : "not_executed", "conditional_branch_predicate", taken);
+      fixture.expect(bytes, taken ? 0x03U : 0x00U, taken);
       if (taken) {
         fixture.pc += 0x100U;
       }
-      fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+      fixture.expect({0U, 0x46U}, 0x01U);
     }
   }
 }
@@ -314,45 +315,45 @@ TEST(CtraceUnitTests, testEtmInstructionConditionalBranchesUsePredicateOutcome)
 TEST(CtraceUnitTests, testEtmInstructionMissingConditionalBranchOutcomeStaysUnknown)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x27U, 0xd1U}, "unknown", "missing_branch_outcome");
+  fixture.expect({0x27U, 0xd1U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionItLastExecutedFlagDoesNotProvePredicate)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x08U, 0xbfU}, "executed", "IT_instruction");
-  fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced", std::nullopt, true);
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
-  fixture.expect({0U, 0x46U}, "unknown", "nonbranch_last_flag_unqualified", std::nullopt, false);
+  fixture.expect({0x08U, 0xbfU}, 0x01U);
+  fixture.expect({0U, 0x46U}, 0xffU, std::nullopt, true);
+  fixture.expect({0U, 0x46U}, 0x01U);
+  fixture.expect({0U, 0x46U}, 0xffU, std::nullopt, false);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionItBlockWidthsAndFailedBranch)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x0cU, 0xbfU}, "executed", "IT_instruction");
-  fixture.expect({0x2dU, 0xe9U, 0xf0U, 0x41U}, "unknown", "IT_predicate_not_traced");
-  fixture.expect({0x70U, 0x47U}, "not_executed", "IT_branch_predicate_failed", false);
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  fixture.expect({0x0cU, 0xbfU}, 0x01U);
+  fixture.expect({0x2dU, 0xe9U, 0xf0U, 0x41U}, 0xffU);
+  fixture.expect({0x70U, 0x47U}, 0x00U, false);
+  fixture.expect({0U, 0x46U}, 0x01U);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionFourSlotItBlockAndUnknownInitialState)
 {
   EtmInstructionFixture fixture;
   for (unsigned index = 0U; index < 4U; ++index) {
-    fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+    fixture.expect({0U, 0x46U}, 0xffU);
   }
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
-  fixture.expect({0x01U, 0xbfU}, "executed", "IT_instruction");
+  fixture.expect({0U, 0x46U}, 0x01U);
+  fixture.expect({0x01U, 0xbfU}, 0x01U);
   for (unsigned index = 0U; index < 4U; ++index) {
-    fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
+    fixture.expect({0U, 0x46U}, 0xffU);
   }
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  fixture.expect({0U, 0x46U}, 0x01U);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionUnknownUntakenIndirectBranchStaysUnknown)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x70U, 0x47U}, "unknown", "branch_predicate_context_unavailable", false);
+  fixture.expect({0x70U, 0x47U}, 0xffU, false);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionOrdinaryTakenBranchesClearItState)
@@ -361,10 +362,10 @@ TEST(CtraceUnitTests, testEtmInstructionOrdinaryTakenBranchesClearItState)
          EtmInstructionFixture::Bytes{0x80U, 0x47U}, {0x70U, 0x47U}, {0x70U, 0xbdU},
          {0x00U, 0xf0U, 0x00U, 0xf8U}}) {
     EtmInstructionFixture fixture;
-    fixture.expect({0x01U, 0xbfU}, "executed", "IT_instruction");
-    fixture.expect(bytes, "executed", "branch_taken", true);
+    fixture.expect({0x01U, 0xbfU}, 0x01U);
+    fixture.expect(bytes, 0x03U, true);
     fixture.pc += 0x100U;
-    fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+    fixture.expect({0U, 0x46U}, 0x01U);
   }
 }
 
@@ -372,75 +373,75 @@ TEST(CtraceUnitTests, testEtmInstructionExceptionEntryAndHandlerContextClearItSt
 {
   EtmInstructionFixture fixture;
   fixture.context();
-  fixture.expect({0x01U, 0xbfU}, "executed", "IT_instruction");
+  fixture.expect({0x01U, 0xbfU}, 0x01U);
   fixture.observe(OCSD_GEN_TRC_ELEM_EXCEPTION, 0xfU);
   fixture.context(ocsd_EL3);
   fixture.pc += 0x100U;
-  fixture.expect({0x01U, 0xb5U}, "executed", "unpredicated_path");
+  fixture.expect({0x01U, 0xb5U}, 0x01U);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionExceptionReturnRestoresUnknownItState)
 {
   EtmInstructionFixture fixture;
   fixture.context(ocsd_EL3);
-  fixture.expect({0x70U, 0x47U}, "executed", "branch_taken", true);
+  fixture.expect({0x70U, 0x47U}, 0x03U, true);
   fixture.observe(OCSD_GEN_TRC_ELEM_EXCEPTION_RET);
   fixture.context();
   fixture.pc += 0x100U;
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
   fixture.context();
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionDebugLazyFpLockupAndMarkerPreserveItState)
 {
   for (const auto raw : {0x18U, 0x19U, 0x1aU, 0x7U}) {
     EtmInstructionFixture fixture;
-    fixture.expect({0x08U, 0xbfU}, "executed", "IT_instruction");
+    fixture.expect({0x08U, 0xbfU}, 0x01U);
     fixture.observe(OCSD_GEN_TRC_ELEM_EXCEPTION, raw);
-    fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
+    fixture.expect({0U, 0x46U}, 0xffU);
   }
   EtmInstructionFixture fixture;
-  fixture.expect({0x08U, 0xbfU}, "executed", "IT_instruction");
+  fixture.expect({0x08U, 0xbfU}, 0x01U);
   fixture.observe(OCSD_GEN_TRC_ELEM_EXCEPTION, 0xfU, true);
-  fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionRepeatedContextAndOmittedIdsPreserveKnowledge)
 {
   EtmInstructionFixture fixture;
   fixture.context(ocsd_EL0, 7U, 5U);
-  fixture.expect({0x0cU, 0xbfU}, "executed", "IT_instruction");
+  fixture.expect({0x0cU, 0xbfU}, 0x01U);
   fixture.context();
-  fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
+  fixture.expect({0U, 0x46U}, 0xffU);
   fixture.context(ocsd_EL0, 7U, 5U);
-  fixture.expect({0x70U, 0x47U}, "not_executed", "IT_branch_predicate_failed", false);
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  fixture.expect({0x70U, 0x47U}, 0x00U, false);
+  fixture.expect({0U, 0x46U}, 0x01U);
   fixture.context(ocsd_EL0, 0U);
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionUnknownIdsAreNotInventedAsZero)
 {
   EtmInstructionFixture fixture;
   fixture.context();
-  fixture.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
+  fixture.expect({0U, 0xb1U}, 0x01U, false);
   fixture.context();
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  fixture.expect({0U, 0x46U}, 0x01U);
   fixture.context(ocsd_EL0, 0U, 0U);
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionPeriodicContextPreservesBranchTargetState)
 {
   EtmInstructionFixture fixture;
   fixture.context(ocsd_EL3);
-  fixture.expect({0x00U, 0xf0U, 0x00U, 0xf8U}, "executed", "branch_taken", true);
+  fixture.expect({0x00U, 0xf0U, 0x00U, 0xf8U}, 0x03U, true);
   fixture.context(ocsd_EL3);
   fixture.pc += 0x100U;
-  fixture.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  fixture.expect({0U, 0x46U}, 0x01U);
   fixture.context(ocsd_EL0);
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionGapsAndUnexpectedPcChangesInvalidateState)
@@ -449,44 +450,44 @@ TEST(CtraceUnitTests, testEtmInstructionGapsAndUnexpectedPcChangesInvalidateStat
                           OCSD_GEN_TRC_ELEM_TRACE_ON, OCSD_GEN_TRC_ELEM_ADDR_NACC,
                           OCSD_GEN_TRC_ELEM_ADDR_UNKNOWN, OCSD_GEN_TRC_ELEM_I_RANGE_NOPATH}) {
     EtmInstructionFixture fixture;
-    fixture.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
+    fixture.expect({0U, 0xb1U}, 0x01U, false);
     fixture.observe(type);
-    fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+    fixture.expect({0U, 0x46U}, 0xffU);
   }
   EtmInstructionFixture fixture;
-  fixture.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
+  fixture.expect({0U, 0xb1U}, 0x01U, false);
   fixture.pc += 0x100U;
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionUnavailableRangeInvalidatesPredicateKnowledge)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
+  fixture.expect({0U, 0xb1U}, 0x01U, false);
   ASSERT_EQ(fixture.expand(EtmInstructionFixture::range(fixture.pc, fixture.pc + 2U, 1U, 2U)),
             EtmInstructionDecoder::ExpandResult::Unavailable);
-  fixture.expect({0U, 0x46U}, "unknown", "IT_state_unavailable");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionNonControlEventsPreserveItState)
 {
   EtmInstructionFixture fixture;
-  fixture.expect({0x08U, 0xbfU}, "executed", "IT_instruction");
+  fixture.expect({0x08U, 0xbfU}, 0x01U);
   for (const auto type : {OCSD_GEN_TRC_ELEM_TIMESTAMP, OCSD_GEN_TRC_ELEM_CYCLE_COUNT,
                           OCSD_GEN_TRC_ELEM_EVENT, OCSD_GEN_TRC_ELEM_EO_TRACE}) {
     fixture.observe(type);
   }
-  fixture.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
+  fixture.expect({0U, 0x46U}, 0xffU);
 }
 
 TEST(CtraceUnitTests, testEtmInstructionM4UsesResolvedAtomAndCbzException)
 {
   EtmInstructionFixture fixture(EtmCore::CortexM4);
-  fixture.expect({0U, 0x46U}, "executed", "etmv3_atom_predicate");
-  fixture.expect({0U, 0x46U}, "not_executed", "etmv3_atom_predicate", std::nullopt, false);
-  fixture.expect({0x27U, 0xd1U}, "not_executed", "etmv3_atom_predicate", false);
-  fixture.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
-  fixture.expect({0U, 0xb9U}, "executed", "CBZ_CBNZ_comparison", true);
+  fixture.expect({0U, 0x46U}, 0x01U);
+  fixture.expect({0U, 0x46U}, 0x00U, std::nullopt, false);
+  fixture.expect({0x27U, 0xd1U}, 0x00U, false);
+  fixture.expect({0U, 0xb1U}, 0x01U, false);
+  fixture.expect({0U, 0xb9U}, 0x03U, true);
   EXPECT_EQ(fixture.rows.back().core, EtmCore::CortexM4);
 }
 
@@ -496,7 +497,7 @@ TEST(CtraceUnitTests, testEtmInstructionUnqualifiedM7ControlNeverClaimsPredicati
                              std::optional<std::uint32_t>{0x700U}}) {
     EtmInstructionFixture fixture(EtmCore::CortexM7, control);
     fixture.observe(OCSD_GEN_TRC_ELEM_EXCEPTION, 0xfU);
-    fixture.expect({0U, 0xb1U}, "unknown", "predicate_analysis_profile_unqualified", false);
+    fixture.expect({0U, 0xb1U}, 0xffU, false);
   }
 }
 
@@ -509,9 +510,9 @@ TEST(CtraceUnitTests, testEtmInstructionFixedWidthIsaKeepsBytesButIsUnqualified)
     range.isa = isa;
     ASSERT_EQ(fixture.expand(range), EtmInstructionDecoder::ExpandResult::Complete);
     ASSERT_EQ(fixture.rows.size(), 1U);
-    EXPECT_EQ(fixture.rows.front().value, 0x78563412U);
-    EXPECT_EQ(fixture.rows.front().execution, "unknown");
-    EXPECT_EQ(fixture.rows.front().fields.front().second, "predicate_analysis_profile_unqualified");
+    EXPECT_EQ(fixture.rows.front().opcode, 0x78563412U);
+    EXPECT_EQ(fixture.rows.front().value, 0xffU);
+    EXPECT_TRUE(fixture.rows.front().fields.empty());
   }
 }
 
@@ -519,17 +520,32 @@ TEST(CtraceUnitTests, testEtmInstructionIndependentSourcesDoNotShareItState)
 {
   EtmInstructionFixture first;
   EtmInstructionFixture second;
-  first.expect({0x08U, 0xbfU}, "executed", "IT_instruction");
-  second.expect({0U, 0xb1U}, "executed", "CBZ_CBNZ_comparison", false);
-  first.expect({0U, 0x46U}, "unknown", "IT_predicate_not_traced");
-  second.expect({0U, 0x46U}, "executed", "unpredicated_path");
+  first.expect({0x08U, 0xbfU}, 0x01U);
+  second.expect({0U, 0xb1U}, 0x01U, false);
+  first.expect({0U, 0x46U}, 0xffU);
+  second.expect({0U, 0x46U}, 0x01U);
 }
 
-TEST(CtraceUnitTests, testEtmInstructionRejectsImageMutationInsideOutputCallback)
+TEST(CtraceUnitTests, testEtmInstructionReusesValidatedBytesForShortRanges)
+{
+  for (const unsigned count : {1U, 2U, 15U, 16U}) {
+    EtmInstructionFixture fixture;
+    fixture.load(std::vector<std::uint8_t>(count * 2U, 0U), 0x1000U);
+    const auto range = EtmInstructionFixture::range(0x1000U, 0x1000U + count * 2U, count, 2U);
+    EXPECT_NO_THROW(fixture.decoder.expand(range, [&](EtmTraceEvent event) {
+      fixture.rows.push_back(std::move(event));
+      fixture.image = CodeImageProvider{};
+    }));
+    ASSERT_EQ(fixture.rows.size(), count);
+    EXPECT_EQ(fixture.rows.back().pc, 0x1000U + (count - 1U) * 2U);
+  }
+}
+
+TEST(CtraceUnitTests, testEtmInstructionRejectsImageMutationDuringLongRangeReplay)
 {
   EtmInstructionFixture fixture;
-  fixture.load({0U, 0xbfU, 0U, 0xbfU}, 0x1000U);
-  const auto range = EtmInstructionFixture::range(0x1000U, 0x1004U, 2U, 2U);
+  fixture.load(std::vector<std::uint8_t>(34U, 0U), 0x1000U);
+  const auto range = EtmInstructionFixture::range(0x1000U, 0x1022U, 17U, 2U);
   // The callback deliberately violates the immutable-image contract. Guard the
   // second read instead of dereferencing a missing instruction or inventing a PC.
   EXPECT_THROW(fixture.decoder.expand(range, [&](EtmTraceEvent event) {
@@ -538,4 +554,31 @@ TEST(CtraceUnitTests, testEtmInstructionRejectsImageMutationInsideOutputCallback
   }), std::runtime_error);
   ASSERT_EQ(fixture.rows.size(), 1U);
   EXPECT_EQ(fixture.rows.front().pc, 0x1000U);
+}
+
+TEST(CtraceUnitTests, testEtmBufferedAndLongRangesValidateEveryMixedWidthBeforePublication)
+{
+  for (const unsigned count : {1U, 15U, 16U, 17U, 64U}) {
+    SCOPED_TRACE(count);
+    EtmInstructionFixture::Bytes bytes;
+    for (unsigned i = 1U; i < count; ++i) {
+      bytes.insert(bytes.end(), {0U, 0xbfU});
+    }
+    bytes.insert(bytes.end(), {0x2dU, 0xe9U, 0xf0U, 0x41U});
+    auto range = EtmInstructionFixture::range(0x1000U, 0x1000U + bytes.size(), count, 4U);
+    EtmInstructionFixture full;
+    full.load(bytes, 0x1000U);
+    ASSERT_EQ(full.expand(range), EtmInstructionDecoder::ExpandResult::Complete);
+    ASSERT_EQ(full.rows.size(), count);
+    EXPECT_EQ(full.rows.back().opcode, 0xe92d41f0U);
+    EXPECT_EQ(full.rows.back().pc, range.en_addr - 4U);
+    EtmInstructionFixture truncated;
+    bytes.pop_back();
+    truncated.load(bytes, 0x1000U);
+    EXPECT_EQ(truncated.expand(range), EtmInstructionDecoder::ExpandResult::Unavailable);
+    EXPECT_TRUE(truncated.rows.empty());
+    range.last_instr_sz = 2U;
+    EXPECT_THROW(truncated.expand(range), std::runtime_error);
+    EXPECT_TRUE(truncated.rows.empty());
+  }
 }

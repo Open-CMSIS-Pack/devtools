@@ -172,10 +172,21 @@ public:
     return rows;
   }
 
+  std::vector<const EtmTraceEvent*> instructions(std::uint8_t id) const
+  {
+    std::vector<const EtmTraceEvent*> result;
+    for (const auto* row : rows("", id)) {
+      if (row->opcode) {
+        result.push_back(row);
+      }
+    }
+    return result;
+  }
+
   std::vector<std::uint64_t> pcs(std::uint8_t id = 6U) const
   {
     std::vector<std::uint64_t> pcs;
-    for (const auto* row : rows("INSTRUCTION", id)) {
+    for (const auto* row : instructions(id)) {
       require(row->pc.has_value(), "recovery instruction has a PC");
       pcs.push_back(*row->pc);
     }
@@ -213,6 +224,7 @@ public:
     const auto registers = source(core, 6U, false).decoder.registers;
     std::ostringstream config;
     config << "ctrace-run:\n"
+              "  ctrace-disable:\n"
               "  ctrace-images:\n"
               "    - pname: CPU\n"
               "      file: " << image.filename().string() << "\n"
@@ -239,7 +251,7 @@ public:
     ConsoleCapture console;
     const auto status = CtraceMain({"ctrace", m_root.path().string(), "--csv", "--channel", "TB"});
     return {status, console.output.str(), console.diagnostics.str(),
-            readTestTextFile(m_root.path() / "capture.TB.instructions.csv")};
+            readTestTextFile(m_root.path() / "capture.TB.csv")};
   }
 
   CollectingEventSink output;
@@ -320,8 +332,7 @@ public:
   {
     OcsdTraceElement element;
     element.init();
-    element.setType(OCSD_GEN_TRC_ELEM_EVENT);
-    element.setEvent(EVENT_TRIGGER, 0U);
+    element.setType(OCSD_GEN_TRC_ELEM_SYNC_MARKER);
     EXPECT_EQ(decoder.element(index, channel, element), OCSD_RESP_CONT);
   }
 
@@ -377,8 +388,8 @@ TEST(CtraceUnitTests, testEtmRecoveryM4RequiresAsyncAndIsyncBeforeResuming)
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U)}, {{6U, bytes}}, chunk));
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U}));
     EXPECT_GT(fixture.issues(6U), 0U);
-    ASSERT_EQ(fixture.rows("reserved", 6U).size(), 1U);
-    EXPECT_EQ(fixture.rows("reserved", 6U).front()->packetBytes, (EtmRecoveryFixture::Bytes{0x34U}));
+    ASSERT_EQ(fixture.rows("I_RESERVED", 6U).size(), 1U);
+    EXPECT_EQ(fixture.rows("I_RESERVED", 6U).front()->packetBytes, (EtmRecoveryFixture::Bytes{0x34U}));
   }
 }
 
@@ -397,13 +408,13 @@ TEST(CtraceUnitTests, testEtmRecoveryM4MalformedBranchCannotConfirmPendingInstru
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U}));
     const auto errors = fixture.nativeErrors(6U);
     EXPECT_NE(std::find(errors.begin(), errors.end(), OCSD_ERR_BAD_PACKET_SEQ), errors.end());
-    const auto invalid = fixture.rows("bad_sequence", 6U);
+    const auto invalid = fixture.rows("BAD_SEQUENCE", 6U);
     ASSERT_EQ(invalid.size(), 1U);
     EXPECT_EQ(invalid.front()->packetBytes, malformed);
     EXPECT_FALSE(invalid.front()->address.has_value());
     EXPECT_FALSE(invalid.front()->pc.has_value());
     EXPECT_EQ(invalid.front()->fields,
-      (std::vector<std::pair<std::string, std::string>>{{"record", "status"}, {"reason", "bad_sequence"},
+      (std::vector<std::pair<std::string, std::string>>{{"record", "status"}, {"reason", "BAD_SEQUENCE"},
         {"packet.err_type", std::to_string(static_cast<unsigned>(ETM3_PKT_BRANCH_ADDRESS))}}));
   }
 }
@@ -425,7 +436,7 @@ TEST(CtraceUnitTests, testEtmRecoveryM4DisabledDataPacketIsCorruptionRatherThanU
       const auto errors = fixture.nativeErrors(6U);
       EXPECT_NE(std::find(errors.begin(), errors.end(), OCSD_ERR_INVALID_PCKT_HDR), errors.end());
       EXPECT_EQ(std::find(errors.begin(), errors.end(), OCSD_ERR_HW_CFG_UNSUPP), errors.end());
-      const auto invalid = fixture.rows("bad_tracemode", 6U);
+      const auto invalid = fixture.rows("BAD_TRACEMODE", 6U);
       ASSERT_EQ(invalid.size(), 1U);
       EXPECT_EQ(invalid.front()->packetBytes, (EtmRecoveryFixture::Bytes{header}));
     }
@@ -451,8 +462,8 @@ TEST(CtraceUnitTests, testEtmRecoveryM7RequiresFreshTraceInfoAddressAndContext)
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U)}, {{6U, bytes}}, chunk));
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U}));
     EXPECT_GT(fixture.issues(6U), 0U);
-    ASSERT_EQ(fixture.rows("reserved", 6U).size(), 1U);
-    EXPECT_EQ(fixture.rows("reserved", 6U).front()->packetBytes, (EtmRecoveryFixture::Bytes{0x08U}));
+    ASSERT_EQ(fixture.rows("I_RESERVED", 6U).size(), 1U);
+    EXPECT_EQ(fixture.rows("I_RESERVED", 6U).front()->packetBytes, (EtmRecoveryFixture::Bytes{0x08U}));
   }
 }
 
@@ -472,7 +483,7 @@ TEST(CtraceUnitTests, testEtmRecoveryCanRecoverRepeatedlyWithoutDuplicatingInstr
       ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U)}, {{6U, bytes}}, chunk,
                                   EtmOutputMode::Instructions, {0U, {}}));
       EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U, 0x3000U}));
-      EXPECT_EQ(fixture.rows("reserved", 6U).size(), 2U);
+      EXPECT_EQ(fixture.rows("I_RESERVED", 6U).size(), 2U);
       EXPECT_GE(fixture.issues(6U), 2U);
     }
   }
@@ -501,10 +512,10 @@ TEST(CtraceUnitTests, testEtmRecoveryDoesNotResetHealthyOtherProtocolSource)
       EXPECT_EQ(fixture.pcs(7U), (std::vector<std::uint64_t>{0x1000U, 0x1002U}));
       EXPECT_GT(fixture.issues(6U), 0U);
       EXPECT_EQ(fixture.issues(7U), 0U);
-      EXPECT_TRUE(fixture.rows("reserved", 7U).empty());
-      const auto healthyInstructions = fixture.rows("INSTRUCTION", 7U);
+      EXPECT_TRUE(fixture.rows("I_RESERVED", 7U).empty());
+      const auto healthyInstructions = fixture.instructions(7U);
       ASSERT_EQ(healthyInstructions.size(), 2U);
-      EXPECT_EQ(healthyInstructions.back()->value, healthyCore == EtmCore::CortexM4 ? 0xbf00U : 0x4770U);
+      EXPECT_EQ(healthyInstructions.back()->opcode, healthyCore == EtmCore::CortexM4 ? 0xbf00U : 0x4770U);
     }
   }
 }
@@ -534,8 +545,8 @@ TEST(CtraceUnitTests, testEtmRecoveryKeepsPacketOnlySourcesIndependentOfImages)
     bytes.push_back(EtmRecoveryFixture::invalidHeader(core));
     EtmRecoveryFixture::append(bytes, EtmRecoveryFixture::trace(core, 0x2000U));
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U, false)}, {{6U, bytes}}, 16U, EtmOutputMode::Packets));
-    EXPECT_EQ(fixture.rows(core == EtmCore::CortexM4 ? "p_hdr" : "atom_f1", 6U).size(), 2U);
-    EXPECT_EQ(fixture.rows("reserved", 6U).size(), 1U);
+    EXPECT_EQ(fixture.rows(core == EtmCore::CortexM4 ? "P_HDR" : "I_ATOM_F1", 6U).size(), 2U);
+    EXPECT_EQ(fixture.rows("I_RESERVED", 6U).size(), 1U);
     EXPECT_GT(fixture.issues(6U), 0U);
     EXPECT_TRUE(fixture.pcs().empty());
     EXPECT_TRUE(fixture.diagnostics.events().empty());
@@ -554,10 +565,10 @@ TEST(CtraceUnitTests, testEtmRecoveryM7SilentBadSequenceGetsStructuredDiagnostic
     EtmRecoveryFixture::append(bytes, EtmRecoveryFixture::trace(core, 0x2000U));
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U, false)}, {{6U, bytes}}, chunk,
                                 EtmOutputMode::Packets));
-    const auto malformed = fixture.rows("bad_sequence", 6U);
+    const auto malformed = fixture.rows("I_BAD_SEQUENCE", 6U);
     ASSERT_EQ(malformed.size(), 1U);
     EXPECT_EQ(malformed.front()->packetBytes, (EtmRecoveryFixture::Bytes{0x00U, 0x06U}));
-    EXPECT_EQ(fixture.rows("atom_f1", 6U).size(), 2U);
+    EXPECT_EQ(fixture.rows("I_ATOM_F1", 6U).size(), 2U);
     const auto errors = fixture.nativeErrors(6U);
     EXPECT_EQ(errors, (std::vector<int>{OCSD_ERR_BAD_DECODE_PKT}));
     EXPECT_TRUE(fixture.pcs().empty());
@@ -610,7 +621,7 @@ TEST(CtraceUnitTests, testEtmRecoveryDoesNotHideIncompletePacketAtEof)
     bytes.push_back(0x95U); // Incomplete branch address (M4) / short address (M7).
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U)}, {{6U, bytes}}, 16U));
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U, 0x2000U}));
-    const auto incomplete = fixture.rows("incomplete_eot", 6U);
+    const auto incomplete = fixture.rows(core == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U);
     ASSERT_EQ(incomplete.size(), 1U);
     EXPECT_EQ(incomplete.front()->packetBytes, (EtmRecoveryFixture::Bytes{0x95U}));
     EXPECT_GE(fixture.issues(6U), 2U);
@@ -631,12 +642,12 @@ TEST(CtraceUnitTests, testEtmRecoveryIncompletePacketAtEofDoesNotPreventHealthyS
           {{6U, damaged}, {7U, EtmRecoveryFixture::trace(healthyCore, 0x2000U)}}, chunk));
       EXPECT_EQ(fixture.pcs(6U), (std::vector<std::uint64_t>{0x1000U}));
       EXPECT_EQ(fixture.pcs(7U), (std::vector<std::uint64_t>{0x2000U}));
-      ASSERT_EQ(fixture.rows("incomplete_eot", 6U).size(), 1U);
-      EXPECT_EQ(fixture.rows("incomplete_eot", 6U).front()->packetBytes,
+      ASSERT_EQ(fixture.rows(damagedCore == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U).size(), 1U);
+      EXPECT_EQ(fixture.rows(damagedCore == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U).front()->packetBytes,
                 (EtmRecoveryFixture::Bytes{0x95U}));
       EXPECT_GT(fixture.issues(6U), 0U);
-      EXPECT_TRUE(fixture.rows("incomplete_eot", 7U).empty());
-      EXPECT_EQ(fixture.rows("eo_trace", 7U).size(), 1U);
+      EXPECT_TRUE(fixture.rows(healthyCore == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 7U).empty());
+      EXPECT_EQ(fixture.rows("EO_TRACE", 7U).size(), 1U);
       EXPECT_EQ(fixture.issues(7U), 0U);
     }
   }
@@ -653,10 +664,12 @@ TEST(CtraceUnitTests, testEtmRecoveryIncompletePacketAtEofStillFailsCli)
     EXPECT_EQ(result.status, 1) << result.diagnostics;
     EXPECT_TRUE(result.output.empty());
     EXPECT_FALSE(result.diagnostics.empty());
-    EXPECT_NE(result.csv.find(",incomplete_eot,"), std::string::npos) << result.csv;
-    const auto type = core == EtmCore::CortexM4 ? "ETMv3" : "ETMv4";
+    const auto status = core == EtmCore::CortexM4 ? ",INCOMPLETE_EOT.," : ",I_INCOMPLETE_EOT,";
+    EXPECT_NE(result.csv.find(status), std::string::npos) << result.csv;
+    const auto type = core == EtmCore::CortexM4 ? "etmv3" : "etmv4";
     const auto opcode = core == EtmCore::CortexM4 ? "0xbf00" : "0x4770";
-    EXPECT_NE(result.csv.find(std::string(",6,") + type + ",INSTRUCTION,," + opcode + ",0x00001000,"),
+    EXPECT_NE(result.csv.find(std::string(",6,") + type + ",,," +
+        (core == EtmCore::CortexM4 ? "0x01" : "0x03") + ",0x00001000,," + opcode + ","),
               std::string::npos) << result.csv;
   }
 }
@@ -671,7 +684,7 @@ TEST(CtraceUnitTests, testEtmRecoveryWithoutLaterSyncRetainsPrefixAndReportsUnre
     ASSERT_NO_THROW(fixture.run({fixture.source(core, 6U)}, {{6U, bytes}}, 16U));
     EXPECT_EQ(fixture.pcs(), (std::vector<std::uint64_t>{0x1000U}));
     EXPECT_GE(fixture.issues(6U), 2U);
-    EXPECT_TRUE(fixture.rows("incomplete_eot", 6U).empty());
+    EXPECT_TRUE(fixture.rows(core == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U).empty());
   }
 }
 
@@ -686,13 +699,14 @@ TEST(CtraceUnitTests, testEtmRecoveryCliReturnsFailureAfterSuccessfulResynchroni
     EXPECT_EQ(result.status, 1) << result.diagnostics;
     EXPECT_TRUE(result.output.empty());
     EXPECT_FALSE(result.diagnostics.empty());
-    const auto type = core == EtmCore::CortexM4 ? "ETMv3" : "ETMv4";
+    const auto type = core == EtmCore::CortexM4 ? "etmv3" : "etmv4";
     const auto opcode = core == EtmCore::CortexM4 ? "0xbf00" : "0x4770";
     for (const auto* pc : {"0x00001000", "0x00002000"}) {
-      EXPECT_NE(result.csv.find(std::string(",6,") + type + ",INSTRUCTION,," + opcode + ',' + pc + ','),
+      EXPECT_NE(result.csv.find(std::string(",6,") + type + ",,," +
+          (core == EtmCore::CortexM4 ? "0x01" : "0x03") + "," + pc + ",," + opcode + ","),
                 std::string::npos) << result.csv;
     }
-    EXPECT_NE(result.csv.find(",reserved,"), std::string::npos);
+    EXPECT_NE(result.csv.find(",I_RESERVED,"), std::string::npos);
   }
 }
 
@@ -877,8 +891,9 @@ TEST(CtraceUnitTests, testEtmRecoveryIncompleteEotCannotBeMaskedByAnotherSources
     EXPECT_FALSE(adapter.decoder.isRecoverableError(
         EtmRecoveryAdapter::error(OCSD_ERR_INVALID_PCKT_HDR, 100U, 7U)));
     adapter.decoder.finish(false);
-    ASSERT_EQ(fixture.rows("incomplete_eot", 6U).size(), 1U);
-    EXPECT_EQ(fixture.rows("incomplete_eot", 6U).front()->packetBytes, (EtmRecoveryFixture::Bytes{0x95U}));
+    const auto incomplete = fixture.rows(core == EtmCore::CortexM4 ? "INCOMPLETE_EOT." : "I_INCOMPLETE_EOT", 6U);
+    ASSERT_EQ(incomplete.size(), 1U);
+    EXPECT_EQ(incomplete.front()->packetBytes, (EtmRecoveryFixture::Bytes{0x95U}));
   }
 }
 

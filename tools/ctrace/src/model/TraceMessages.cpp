@@ -178,7 +178,7 @@ std::string render(const TraceInvalidFormattedChunk&, TraceMessageStyle style)
 
 MessageId setupMessageId(TraceSetupOperation operation)
 {
-  constexpr std::array<MessageId, 27U> ids{{
+  constexpr std::array<MessageId, 28U> ids{{
       MessageId::TraceSetupAlreadyActive,
       MessageId::TraceSetupUnsupportedSource,
       MessageId::TraceSetupMissingCreator,
@@ -195,6 +195,7 @@ MessageId setupMessageId(TraceSetupOperation operation)
       MessageId::TraceSetupFrameDeformatter,
       MessageId::TraceSetupRawFrameAttachPoint,
       MessageId::TraceSetupAttachRawFrameMonitor,
+      MessageId::TraceSetupFilterFrameIds,
       MessageId::TraceSetupDecoderComponent,
       MessageId::TraceSetupResolveDecoderInput,
       MessageId::TraceSetupDecoderInput,

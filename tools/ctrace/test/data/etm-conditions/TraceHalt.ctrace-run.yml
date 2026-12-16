@@ -1,0 +1,51 @@
+# Synthetic reader test combining the Armv8-M match example with supported CM7 decoder metadata.
+# Use only for offline routing tests. The DWT match setup is specific to Armv8-M.
+ctrace-run:
+  generated-by: ctrace synthetic ETMv4 trace halt fixture
+  ctrace-setup:
+    - tracehalt: [{location: 0x24000030, access: W, size: 4}]
+  ctrace-disable:
+    - regs:
+        - {name: ETMv4_TRCCONFIGR, value: 0}
+        - {name: ETMv4_TRCEVENTCTL1R, value: 0}
+  ctrace-caps:
+    - core: CM7
+      regs:
+        - {name: ETMv4_TRCIDR0, value: 0x080006e1}
+        - {name: ETMv4_TRCIDR1, value: 0x4100f401}
+        - {name: ETMv4_TRCIDR2, value: 4}
+        - {name: ETMv4_TRCIDR8, value: 1}
+        - {name: ETMv4_TRCIDR9, value: 0}
+        - {name: ETMv4_TRCIDR10, value: 0}
+        - {name: ETMv4_TRCIDR11, value: 0}
+        - {name: ETMv4_TRCIDR12, value: 1}
+        - {name: ETMv4_TRCIDR13, value: 0}
+  ctrace-refs:
+    - ref: tracehalt#0
+      type: dwt
+      stream: 2
+      index: [2]
+      symbol-file: ../symbols/control.axf
+      address: 0x24000030
+      regs:
+        - {name: DWT_COMP2, value: 0x24000030}
+        - {name: DWT_FUNCTION2, value: 0x00000825}
+    - ref: tracehalt#0
+      type: etmv4
+      stream: 1
+      packet: I_EVENT
+      index: 0
+      label: capture stop
+      warning: [limited, experimental]
+      regs:
+        - {name: ETMv4_TRCCONFIGR, value: 1, mask: 1}
+        - {name: ETMv4_TRCRSCTLR2, value: 0x00010004}
+        - {name: ETMv4_TRCEVENTCTL0R, value: 2, mask: 0xff}
+        - {name: ETMv4_TRCEVENTCTL1R, value: 1, mask: 1}
+    - ref: tracehalt#0
+      type: trigger
+      label: sink stop
+      regs:
+        - {name: ETMv4_TRCRSCTLR2, value: 0x00010004}
+        - {name: ETMv4_TRCEVENTCTL0R, value: 2, mask: 0xff}
+        - {name: ETMv4_TRCEVENTCTL1R, value: 0x800, mask: 0x800}

@@ -1,7 +1,9 @@
 # Replay metadata for the archived STM32H747I-DISCO Cortex-M4 ETMv3 capture.
 # Keep the matching capture.TB.raw and InstructionTrace.axf beside this file.
 ctrace-run:
-  trace-format: formatted
+  ctrace-setup:
+    - pname: CM4
+      instructions:
   ctrace-disable:
   ctrace-caps:
     - pname: CM4

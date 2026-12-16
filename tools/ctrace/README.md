@@ -16,8 +16,7 @@ ctrace <trace-dir> [options]
   -a, --all                 Generate all output formats
       --type <type ...>     Select event types
       --stream <id ...>     Select streams (0 for unformatted; ATB IDs 1 to 111)
-      --etm-output <mode>   ETM CSV mode: instructions (default) or packets
-      --crc <crc32>         Verify one image; eight hex digits, optional 0x
+      --instructions <mode> ETM CSV mode: pc (default) or packets
   -v, --verbose             Show detailed CLI diagnostics and run information
   -h, --help                Print command-line help
   -V, --version             Print the version
@@ -60,12 +59,12 @@ For `ctrace .trace --target Board --all`, the supported input produces:
 Discovery processes selected `Board.SWO.raw`, `Board.TB.raw`, and `Board.TB_<name>.raw` inputs independently,
 one after another. `--target Board` selects the solution set; `--channel` further restricts its inputs. Each input gets
 its own CSV and CTF bundle, using `<solution-set>.<channel>` as their common base name.
-Inputs with configured ETM sources add the selected mode to the CSV filename, as described below. CTF uses
+CTF uses
 this channel-qualified name even for a single input; older `Board.ctf` bundles are neither reused nor removed.
 The [CTF profile](docs/ctf-format.md#files-and-common-structure) records the required specification alignment.
 
 Trace references use `index:` for ITM channel and DWT comparator numbers, as a scalar or array. The YAML reader
-ignores fields it does not consume. In the legacy ITM/DWT CSV schema, the fourth column is also named `index`.
+ignores fields it does not consume. The fifth CSV column is `index` for all inputs.
 
 One optional `Board.traceanalysis.xml` collects graphical views from all eligible CTF bundles completed for that
 target in the current invocation. Each contributing bundle must retain exactly one clock domain. A multi-clock bundle
@@ -102,32 +101,52 @@ the command returns non-zero if any input fails. This also applies when validati
 
 Formatted input supports Cortex-M4 ETMv3.5 and Cortex-M7 ETMv4.0 instruction trace. Each `type: etmv3` or `type: etmv4`
 reference declares its ATB `stream`; `ctrace-caps` provides the processor's `core` and read-only identification registers.
-The decoder configuration combines disable writes and active reference writes in file order, including register masks.
-Unknown required register bits are errors. Compatible references for one stream share a decoder and retain their
-individual `packet` and `index` selectors. Trace IDs alone never select a protocol.
+Include `ctrace-disable:` even when there are no disable writes. The decoder applies those writes first, then active
+reference writes in file order, including register masks. Unknown required register bits are errors.
+Compatible references for one stream share a decoder. The reader checks `packet` and `index` against the protocol
+and the [start, stop or halt condition](test/data/README.md#etm-conditions). DWT conditions without `stream`
+program comparators without requiring an ITM stream. Sink `trigger` references omit both `stream` and `index`.
 
 `ctrace-images` is a flat list of `{file, type, pname}` entries, with `type: elf` or `type: hex` and paths relative to
 the trace-run file. Omit `pname` for a single processor; use explicit matching names for multiple processors.
 See the [replay examples](docs/examples/README.md) for metadata using the archived M4/M7 captures.
 
-The YAML metadata support is implemented; its validation status is recorded in the
-[instruction-trace design](docs/instruction-trace-design.md#1-status-and-scope). The CLI, CSV and missing-image behavior
-below describe the current implementation. Their CMSIS-Toolbox output changes remain pending.
-
-By default, ETM CSV reconstructs one instruction per row from declared ELF/AXF or Intel HEX code images:
+### Selecting ETM output
 
 ```bash
 ctrace .trace --target Board --channel TB --csv
-ctrace .trace --target Board --channel TB --csv --etm-output packets
+ctrace .trace --target Board --channel TB --csv --instructions packets
+ctrace .trace --csv --type itm
+ctrace .trace --csv --type global_ts --stream 18
+ctrace .trace --csv --type trigger
 ```
 
-`instructions` includes confirmed PCs, opcodes, instruction widths, execution classification, trace events and status.
-`execution=unknown` retains unavailable predicate information; it does not imply that an instruction ran.
-A source without images warns once and uses packet fallback. Unmapped code also uses packet fallback, preserving
-confirmed instructions before the gap. Invalid or unreadable declared images are errors.
-`packets` preserves protocol bytes and parser status without opening images or claiming instruction execution.
-`--etm-output` requires `--csv` or `--all`; `decoded` is not implemented. Without an output option, default-mode
-validation and decoding still run. Select ETM events with `--type etmv3` or `--type etmv4`.
+Both modes write `<set>.<channel>.csv`. Use separate directories to keep both results.
+Explicit `--instructions` requires `--csv` or `--all`. All CSV files use the same header.
+
+```csv
+cycles,stream,type,packet,index,value,pc,address,opcode,note
+```
+
+- `pc` (default) writes one row per confirmed instruction. Only `stream`, `type`, `value`, `pc` and `opcode`
+  are populated. The `opcode` preserves instruction width.
+  The `value` is `0x00` for a failed condition, `0x01` for execution without a taken branch,
+  `0x03` for a taken branch and `0xFF` for unknown execution.
+- `packets` uses the OpenCSD packet names and opens no images. In both modes, routine ETM rows leave `note` empty.
+  Short notes flag gaps, synchronization loss or incomplete reconstruction. Raw bytes and decoder fields stay internal.
+- `--type itm` skips ETM decoding in a mixed capture. Only selected instruction sources in `pc` mode
+  require images. A missing or invalid image fails the input before CSV creation. For a gap within a
+  loaded image, ctrace keeps confirmed instructions, emits packets for the gap and resumes at known code.
+- `--type error` and `--type overflow` preserve the chosen decoder mode. Without output switches,
+  ctrace validates every configured source of the selected inputs in default mode regardless of event filters.
+- Event-only sources, timestamps alone and trigger requests alone use the packet decoder without images.
+  A complete ETM timestamp produces the protocol row followed by `global_ts` with decimal ticks and the same
+  stream. In `pc` mode, local deltas use separate `CYCLE_COUNT` rows.
+- `--type trigger` selects streamless ETM halt requests matched through `ctrace-refs`. Any explicit stream
+  filter excludes them. A short note identifies the requesting ETM and stream. In `pc` mode each set `I_EVENT`
+  bit gets its own event index. Packet mode preserves the mask.
+
+See the [conversion contract](docs/instruction-trace-design.md#2-conversion-contract) for details.
 
 Qualified malformed-packet and decode-state errors reset only the affected ETM source. Confirmed instructions and
 other sources remain available; reconstruction resumes after complete source synchronization. The error still makes
@@ -137,32 +156,16 @@ only its source with Error; healthy sources finish normally and the CLI still re
 to use the nonfatal packet fallback above. See the
 [recovery contract](docs/instruction-trace-design.md#source-local-recovery) for the supported error families.
 
-An input with configured ETM sources produces `<set>.<channel>.instructions.csv` or `<set>.<channel>.packets.csv`.
-The schema is chosen before event filtering, including for mixed ITM/ETM input:
-
-```csv
-cycles,stream,type,packet,index,value,pc,address,execution,note
-```
-
-Packet mode replaces `execution` with `packet_size,packet_bytes`. Inputs without ETM retain the legacy filename and
-eight-column CSV schema. ETM instruction output does not include disassembly. ETM CTF is unsupported: selecting ETM
-for CTF reports an error; with `--all`, valid CSV can still complete. Excluding ETM using type or stream selection
-allows the configured ITM routes to produce CTF normally.
+ETM and trigger output is CSV-only. Selecting ETM for CTF reports an error. With `--all`, valid CSV can still
+complete. Filtering a mixed capture to ITM/DWT keeps the existing CTF profile.
 
 ELF/AXF import accepts little-endian Arm ELF32 executables with file-backed executable sections at their execution
 addresses. Intel HEX import preserves its explicit address ranges. Images are owned in memory; holes remain unmapped,
 and conflicting overlaps are errors. ELF and HEX files for one processor share the same checked address map.
 Binary `.bin` images are not runtime inputs.
 
-Optional `--crc <crc32>` checks zlib-compatible CRC32 over the complete original image file, before import, using
-eight hexadecimal digits with an optional `0x` or `0X` prefix. It requires exactly one selected trace-run configuration
-and one selected image file; no image, multiple images/configurations, and `--etm-output packets` are errors.
-Use `--target` to select one configuration when needed. Event filters do not reduce the images used for decoding.
-Without `--crc`, no checksum is required or warning emitted.
-The checksum verifies the supplied file bytes, not the target's programmed memory.
-
 A complete ETMv3 packet can leave reconstruction awaiting cancellation lookahead at EOF. Confirmed instructions
-remain, the existing `eo_trace` row records the known pending state, and CLI reports nonfailing Info. A valid terminal
+remain, the `EO_TRACE` row records the known pending state, and CLI reports nonfailing Info. A valid terminal
 ETMv4 DISCARD likewise retains the confirmed prefix and reports a nonfailing discontinuity. Neither condition is
 an incomplete protocol packet or a fabricated instruction outcome.
 
@@ -198,20 +201,20 @@ published CSV specification does not define fatal-abort handling.
 
 ## Packet diagnostics
 
-CLI trace diagnostics are independent of event filters. Ordinary route-bound error and warning rows in CSV follow
-`--stream` and `--type`: their output type is `error`, so `--type dwt error` retains both DWT data and selected-stream diagnostics,
-whereas `--type dwt` omits those diagnostic rows. The global fatal-abort record described above is the exception.
+CLI diagnostics from active decoders remain visible regardless of CSV filters. Ordinary route-bound CSV warnings
+and errors follow `--stream` and `--type`. Use `--type dwt error` to retain DWT data and diagnostics for the
+selected streams. Use `--type dwt` for DWT data alone. The global fatal-abort record described above is the exception.
 The [published CSV specification](https://open-cmsis-pack.github.io/cmsis-toolbox/Experimental-Features/#csv-format)
 defines `error` and its free-text `note`, but no `warning` type or severity column; ctrace adds neither.
 
-CSV notes and normal CLI messages state what happened, retaining the cause and meaningful byte counts. They omit raw
-positions, intervals, native error/response codes and packet data. For example, the captured SWO errors produce:
+CSV diagnostic notes and normal CLI messages state what happened, retaining the cause and meaningful byte counts.
+They omit raw positions, intervals, native error/response codes and packet data. The captured SWO errors produce
 
 ```csv
-cycles,stream,type,index,value,pc,address,note
-29249610,,error,,,,,Invalid ITM packet sequence
-29249610,,error,,,,,2179 raw bytes without usable ITM packets
-39449474,,error,,,,,Incomplete ITM packet at EOF
+cycles,stream,type,packet,index,value,pc,address,opcode,note
+29249610,,error,,,,,,,Invalid ITM packet sequence
+29249610,,error,,,,,,,2179 raw bytes without usable ITM packets
+39449474,,error,,,,,,,Incomplete ITM packet at EOF
 ```
 
 Normal CLI adds severity and input/stream identity so diagnostics can be attributed across inputs. `--verbose`
@@ -254,7 +257,7 @@ The input size is measured from the retained file handle during preflight. The a
 and `..` intact.
 
 CSV diagnostic notes and default CLI wording intentionally change. Consumers that compare complete diagnostic
-strings must update those expectations. Legacy ITM/DWT columns, event types and filters are unchanged.
+strings must update those expectations. ITM/DWT payloads retain their widths and use the shared CSV header.
 Use `type` and `stream` for selection and `--verbose` for full diagnostic context.
 Internal message IDs are not additional CSV fields.
 See the [message-system design](docs/message-system-design.md) for catalog and parameter handling.
@@ -286,11 +289,8 @@ CI installs the pinned consumer and treats a missing labelled test as a
 failure. The separate versioned Trace Compass acceptance record is documented
 with the [integration tests](test/integration/README.md).
 
-ETM decoding and source-local recovery passed local macOS Release and Linux aarch64 Debug tests, including
-the Linux Babeltrace consumer gate and 100% source-line coverage. The full platform CI matrix and release
-qualification remain open. Exact counts, coverage scope and reference results
-are recorded in the
-[instruction-trace qualification status](docs/instruction-trace-design.md#62-production-qualification).
+The [instruction-trace qualification status](docs/instruction-trace-design.md#62-production-qualification)
+records the M4 and M7 replay results and the scope of local verification.
 
 Editors using `clangd` should open the devtools repository root and configure into `build`. The tool-local
 `.clangd` file points clangd at that compilation database.
@@ -308,6 +308,7 @@ Editors using `clangd` should open the devtools repository root and configure in
 - [Multi-source design](docs/multi-source-design.md): rationale and migration from single-source SWO to routed
   CoreSight input, with later contract changes identified separately.
 - [TODO](docs/todo.md): planned work and pull-request boundaries.
+- [OpenCSD patch specification](docs/opencsd-patches.md) covers patch order, decoder behavior and regression tests.
 - [OpenCSD issues](docs/opencsd-issues.md): known issues in the pinned decoder revision.
 - [Third-party notices](docs/THIRD_PARTY_NOTICES.md): dependency versions, licenses, and build configuration.
 - [Test data](test/data/README.md) and [integration tests](test/integration/README.md): fixture provenance and test

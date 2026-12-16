@@ -114,11 +114,13 @@ public:
     result.output.core = EtmCore::CortexM7;
     result.output.packet = "instr_range";
     result.output.exception = 0U;
-    result.output.value = 0xe92d41f0U;
+    result.output.opcode = 0xe92d41f0U;
     result.output.opcodeBytes = 4U;
     result.output.pc = 0x08000100U;
     result.output.address = 0x08000108U;
-    result.output.execution = "unknown";
+    result.output.value = 0xffU;
+    result.output.index = 0U;
+    result.output.timestampCycles = 12U;
     result.output.packetSize = 3U;
     result.output.packetBytes = {0U, 0x88U, 0xffU};
     result.output.fields = {{"message", std::string("owned\0text", 10U)}, {"extension", "copied before callback returns"}};
@@ -150,7 +152,9 @@ public:
     EXPECT_EQ(actual.output.pc, expected.output.pc);
     EXPECT_EQ(actual.output.address, expected.output.address);
     EXPECT_EQ(actual.output.opcodeBytes, expected.output.opcodeBytes);
-    EXPECT_EQ(actual.output.execution, expected.output.execution);
+    EXPECT_EQ(actual.output.opcode, expected.output.opcode);
+    EXPECT_EQ(actual.output.index, expected.output.index);
+    EXPECT_EQ(actual.output.timestampCycles, expected.output.timestampCycles);
     EXPECT_EQ(actual.output.packetSize, expected.output.packetSize);
     EXPECT_EQ(actual.output.packetBytes, expected.output.packetBytes);
     EXPECT_EQ(actual.output.fields, expected.output.fields);

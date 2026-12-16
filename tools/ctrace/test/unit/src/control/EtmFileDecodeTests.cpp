@@ -22,7 +22,6 @@
 #include <filesystem>
 #include <initializer_list>
 #include <iostream>
-#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -41,8 +40,7 @@ public:
   EtmFileFixture() : m_root("ctrace-etm-file-test")
   {
     m_root.createDirectory();
-    // Two Thumb NOPs at 0x1000. Independent Python zlib.crc32 over this exact
-    // ASCII file (including both line endings) is 0x9ebed97e.
+    // Two Thumb NOPs at 0x1000.
     writeTestFile(path("image.hex"), ":0410000000BF00BF6E\n:00000001FF\n");
   }
 
@@ -77,6 +75,11 @@ public:
         "      regs:\n"
         "        - {name: ETMv3_ETMCR, value: 0x810}\n"
         "        - {name: ETMv3_ETMTRACEIDR, value: 0x22}\n");
+    writeTraceBuffer(name, hasPayload);
+  }
+
+  void writeTraceBuffer(const std::string& name, bool hasPayload = true) const
+  {
     if (!hasPayload) {
       writeTestFile(path(name + ".TB.raw"), "");
       return;
@@ -86,6 +89,33 @@ public:
     const std::vector<std::uint8_t> bytes{0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, 0x01U, 0x10U, 0U, 0U, 0x88U, 0x66U};
     const auto raw = FormattedTraceTestSupport::memoryAlignedFrames({{34U, bytes}});
     writeTestFile(path(name + ".TB.raw"), std::string(raw.begin(), raw.end()));
+  }
+
+  void mixed(const std::vector<std::uint8_t>& etm, bool unknown = false)
+  {
+    capture("capture", "");
+    const auto config = path("capture.ctrace-run.yml");
+    writeTestFile(config, readTestTextFile(config) +
+        "    - {ref: CM4/itm, type: itm, pname: CM4, stream: 1, index: 3}\n");
+    const auto frames = FormattedTraceTestSupport::memoryAlignedFrames({
+        {1U, FormattedTraceTestSupport::itmHardwareSync()},
+        {1U, FormattedTraceTestSupport::itmSoftwarePacket(3U, 0x41U)},
+        {34U, etm},
+        {1U, FormattedTraceTestSupport::itmSoftwarePacket(3U, 0x42U)},
+        {1U, FormattedTraceTestSupport::itmGlobalTimestampPacket(4096U)},
+        {static_cast<std::uint8_t>(unknown ? 18U : 0U), {0U, 0U}}});
+    writeTestFile(path("capture.TB.raw"), std::string(frames.begin(), frames.end()));
+  }
+
+  void halt(std::initializer_list<std::uint8_t> payload)
+  {
+    const auto yaml = std::filesystem::path{CTRACE_TEST_DATA_DIR} / "etm-conditions" / "TraceHalt.ctrace-run.yml";
+    writeTestFile(path(yaml.filename().string()), readTestTextFile(yaml));
+    std::vector<std::uint8_t> bytes(11U, 0U);
+    bytes.insert(bytes.end(), {0x80U, 0x01U, 0x01U, 0U});
+    bytes.insert(bytes.end(), payload);
+    const auto frames = FormattedTraceTestSupport::memoryAlignedFrames({{1U, bytes}});
+    writeTestFile(path("TraceHalt.TB.raw"), std::string(frames.begin(), frames.end()));
   }
 
   Result run(std::initializer_list<std::string> options) const
@@ -100,8 +130,6 @@ public:
   void expectNoCsv(const std::string& name = "capture") const
   {
     EXPECT_FALSE(std::filesystem::exists(path(name + ".TB.csv")));
-    EXPECT_FALSE(std::filesystem::exists(path(name + ".TB.instructions.csv")));
-    EXPECT_FALSE(std::filesystem::exists(path(name + ".TB.packets.csv")));
   }
 
   /** @brief Writes a minimal ELF32 ARM image with one executable section and no string table. */
@@ -150,47 +178,74 @@ private:
   TemporaryTestPath m_root;
 };
 
-TEST(CtraceUnitTests, testEtmFileDecodeOptionalCrcAcceptsOneExactImage)
+TEST(CtraceUnitTests, testEtmFileDecodeReconstructsInstructionsFromHex)
 {
-  for (const auto* crc : {"", "9ebed97e", "0x9EBED97E"}) {
-    EtmFileFixture fixture;
-    fixture.capture();
-    const auto result = std::string(crc).empty()
-        ? fixture.run({"--csv", "--channel", "TB"})
-        : fixture.run({"--csv", "--channel", "TB", "--crc", crc});
-    EXPECT_EQ(result.status, 0) << result.diagnostics;
-    EXPECT_TRUE(result.output.empty());
-    EXPECT_EQ(result.diagnostics.find("CRC"), std::string::npos);
-    EXPECT_EQ(result.diagnostics.find("checksum"), std::string::npos);
-    const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-    EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001000,"), std::string::npos);
-    EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001002,"), std::string::npos);
-    EXPECT_EQ(csv.find("record=packet"), std::string::npos);
-    EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.csv")));
-  }
-}
-
-TEST(CtraceUnitTests, testEtmFileDecodeCrcMismatchIncludingZeroFailsBeforeOutputStartup)
-{
-  for (const auto* crc : {"00000000", "ffffffff"}) {
-    EtmFileFixture fixture;
-    fixture.capture();
-    const auto result = fixture.run({"--csv", "--crc", crc});
-    EXPECT_NE(result.status, 0);
-    EXPECT_NE(result.diagnostics.find("CRC32 mismatch"), std::string::npos);
-    fixture.expectNoCsv();
-  }
+  EtmFileFixture fixture;
+  fixture.capture();
+  const auto result = fixture.run({"--csv", "--channel", "TB"});
+  EXPECT_EQ(result.status, 0) << result.diagnostics;
+  EXPECT_TRUE(result.output.empty());
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,\n"), std::string::npos);
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001002,,0xbf00,\n"), std::string::npos);
+  EXPECT_EQ(csv.find("packet fallback"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.instructions.csv")));
+  EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.packets.csv")));
+  EXPECT_EQ(fixture.run({"--csv", "--instructions", "pc"}).status, 0);
+  EXPECT_EQ(csv, readTestTextFile(fixture.path("capture.TB.csv")));
 }
 
 TEST(CtraceUnitTests, testEtmFileDecodeBindsUnnamedSingleProcessorImages)
 {
   EtmFileFixture fixture;
   fixture.capture("capture", EtmFileFixture::inventory("image.hex", "hex", false), true, false);
-  const auto result = fixture.run({"--csv", "--crc", "9ebed97e"});
+  const auto result = fixture.run({"--csv"});
   EXPECT_EQ(result.status, 0) << result.diagnostics;
-  const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-  EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001000,"), std::string::npos);
-  EXPECT_EQ(csv.find("reason=no_image"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+  EXPECT_EQ(csv.find("packet fallback"), std::string::npos);
+}
+
+TEST(CtraceUnitTests, testEtmFileDecodeStartStopComparatorsDoNotRequireOrPopulateAnItmStream)
+{
+  for (const bool withItm : {false, true}) {
+    SCOPED_TRACE(withItm);
+    EtmFileFixture fixture;
+    fixture.writeTraceBuffer("StartStop");
+    const auto path = fixture.path("StartStop.ctrace-run.yml");
+    const auto example = std::filesystem::path{CTRACE_TEST_DATA_DIR} / "etm-conditions" / path.filename();
+    auto yaml = readTestTextFile(example);
+    if (withItm) {
+      yaml += "    - {ref: CM4/itm, type: itm, pname: CM4, stream: 1, index: 3}\n";
+    }
+    writeTestFile(path, yaml);
+    const auto config = YmlTraceRunConfigReader{}.read(path.string());
+    EXPECT_FALSE(config.traceFormat.has_value());
+    const auto input = TraceRunDiscovery::resolveInput(config, {fixture.path("StartStop.TB.raw"), "TB"});
+    EXPECT_EQ(input.format(), TraceRunFormat::Formatted);
+    const auto& routes = input.metadata().routes();
+    ASSERT_EQ(routes.size(), withItm ? 2U : 1U);
+    if (withItm) {
+      ASSERT_EQ(routes.front().sources.size(), 1U);
+      EXPECT_EQ(routes.front().sources.front().type, "itm");
+    }
+    const auto& etm = routes.back();
+    ASSERT_TRUE(etm.etmDecoder.has_value());
+    ASSERT_EQ(etm.sources.size(), 3U);
+    EXPECT_EQ(etm.sources[1].packets, (std::vector<std::string>{"I_SYNC", "I_SYNC_CYCLE"}));
+    EXPECT_EQ(etm.sources[1].indices, (std::vector<std::uint32_t>{1U}));
+    EXPECT_EQ(etm.sources[2].ref, "CM4/instructions:stop#0");
+    EXPECT_TRUE(etm.sources[2].packets.empty());
+    for (const auto packet : {"I_SYNC", "I_SYNC_CYCLE"}) {
+      EXPECT_EQ(input.metadata().matchingReferences("etmv3", 34U, packet, 1U),
+                std::vector<std::string>{"CM4/instructions:start#0"});
+      EXPECT_TRUE(input.metadata().matchingReferences("etmv3", 34U, packet, 2U).empty());
+    }
+    const auto result = fixture.run({"--csv", "--channel", "TB"});
+    EXPECT_EQ(result.status, 0) << result.diagnostics;
+    const auto csv = readTestTextFile(fixture.path("StartStop.TB.csv"));
+    EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+  }
 }
 
 TEST(CtraceUnitTests, testEtmFileDecodeMergesFlatElfAndHexImagesAndRejectsConflictingBytes)
@@ -212,55 +267,39 @@ TEST(CtraceUnitTests, testEtmFileDecodeMergesFlatElfAndHexImagesAndRejectsConfli
       fixture.expectNoCsv();
     } else {
       EXPECT_EQ(result.status, 0) << result.diagnostics;
-      const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-      EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001000,"), std::string::npos);
-      EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001002,"), std::string::npos);
-      EXPECT_EQ(csv.find("reason=no_image"), std::string::npos);
+      const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+      EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+      EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001002,,0xbf00,"), std::string::npos);
+      EXPECT_EQ(csv.find("packet fallback"), std::string::npos);
     }
   }
 }
 
-TEST(CtraceUnitTests, testEtmFileDecodeCrcRequiresOneUsedImageAndOneSelectedConfiguration)
+TEST(CtraceUnitTests, testEtmFileDecodeLoadsImagesOnlyForSelectedTarget)
 {
-  for (const auto& images : {std::string{}, EtmFileFixture::inventory() + EtmFileFixture::imageEntry("missing.hex")}) {
-    EtmFileFixture fixture;
-    fixture.capture("capture", images);
-    const auto result = fixture.run({"--csv", "--crc", "9ebed97e"});
-    EXPECT_NE(result.status, 0);
-    EXPECT_NE(result.diagnostics.find("requires exactly one selected instruction image"), std::string::npos);
-    EXPECT_EQ(result.diagnostics.find("Cannot open"), std::string::npos);
-    fixture.expectNoCsv();
-  }
   EtmFileFixture fixture;
-  fixture.capture("Alpha");
+  fixture.capture("Alpha", EtmFileFixture::inventory("missing.hex"));
   fixture.capture("Beta");
-  const auto ambiguous = fixture.run({"--csv", "--crc", "9ebed97e"});
-  EXPECT_NE(ambiguous.status, 0);
-  EXPECT_NE(ambiguous.diagnostics.find("requires exactly one selected instruction image"), std::string::npos);
-  fixture.expectNoCsv("Alpha");
-  fixture.expectNoCsv("Beta");
-  const auto selected = fixture.run({"--csv", "--target", "Beta", "--crc", "9ebed97e"});
-  EXPECT_EQ(selected.status, 0) << selected.diagnostics;
-  EXPECT_TRUE(std::filesystem::is_regular_file(fixture.path("Beta.TB.instructions.csv")));
+  const auto result = fixture.run({"--csv", "--target", "Beta"});
+  EXPECT_EQ(result.status, 0) << result.diagnostics;
+  EXPECT_TRUE(std::filesystem::is_regular_file(fixture.path("Beta.TB.csv")));
   fixture.expectNoCsv("Alpha");
 }
 
-TEST(CtraceUnitTests, testEtmFileDecodeDoesNotUseAnotherProcessorsImageOrCountItForCrc)
+TEST(CtraceUnitTests, testEtmFileDecodeDoesNotUseAnotherProcessorsImage)
 {
   EtmFileFixture fixture;
   fixture.capture("capture", EtmFileFixture::inventory() +
       "    - pname: CM7\n      file: missing-boot-CM7.axf\n      type: elf\n");
-  const auto used = fixture.run({"--csv", "--crc", "9ebed97e"});
+  const auto used = fixture.run({"--csv"});
   EXPECT_EQ(used.status, 0) << used.diagnostics;
 
   EtmFileFixture unmatched;
   unmatched.capture("capture", "  ctrace-images:\n    - pname: CM7\n      file: missing-boot-CM7.axf\n      type: elf\n");
-  const auto fallback = unmatched.run({"--csv"});
-  EXPECT_EQ(fallback.status, 0) << fallback.diagnostics;
-  EXPECT_NE(fallback.diagnostics.find("No instruction image for source; using packet fallback"), std::string::npos);
-  const auto csv = readTestTextFile(unmatched.path("capture.TB.instructions.csv"));
-  EXPECT_NE(csv.find("reason=no_image"), std::string::npos);
-  EXPECT_EQ(csv.find(",INSTRUCTION,"), std::string::npos);
+  const auto rejected = unmatched.run({"--csv"});
+  EXPECT_NE(rejected.status, 0);
+  EXPECT_NE(rejected.diagnostics.find("No instruction image for ETM stream 34"), std::string::npos);
+  unmatched.expectNoCsv();
 }
 
 TEST(CtraceUnitTests, testEtmFileDecodeRejectsMissingAndInvalidDeclaredImagesBeforeCsv)
@@ -283,42 +322,53 @@ TEST(CtraceUnitTests, testEtmFileDecodePacketsOpenNoImagesOfEitherFormat)
   EtmFileFixture fixture;
   fixture.capture("capture", EtmFileFixture::inventory("missing.axf", "elf") + EtmFileFixture::imageEntry("invalid.hex"));
   writeTestFile(fixture.path("invalid.hex"), "This is not an image\n");
-  const auto result = fixture.run({"--csv", "--etm-output", "packets"});
+  const auto result = fixture.run({"--csv", "--instructions", "packets"});
   EXPECT_EQ(result.status, 0) << result.diagnostics;
   EXPECT_EQ(result.diagnostics.find("image"), std::string::npos);
-  const auto csv = readTestTextFile(fixture.path("capture.TB.packets.csv"));
-  EXPECT_EQ(csv.find("cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note\n"), 0U);
-  EXPECT_NE(csv.find(",34,ETMv3,p_hdr,,,,,1,88,"), std::string::npos);
-  EXPECT_EQ(csv.find(",INSTRUCTION,"), std::string::npos);
-  EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.instructions.csv")));
-  EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.csv")));
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_EQ(csv.find("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"), 0U);
+  EXPECT_NE(csv.find(",34,etmv3,P_HDR,,,,,,\n"), std::string::npos);
+  EXPECT_EQ(csv.find(",34,etmv3,,,"), std::string::npos);
+  EXPECT_EQ(csv.find('='), std::string::npos);
 }
 
-TEST(CtraceUnitTests, testEtmFileDecodePacketsRejectCrcBeforeCreatingCsv)
+TEST(CtraceUnitTests, testEtmFileDecodeNotesOnlyTheFirstPacketOfEachImageGap)
 {
   EtmFileFixture fixture;
   fixture.capture();
-  const auto result = fixture.run({"--csv", "--etm-output", "packets", "--crc", "9ebed97e"});
-  EXPECT_NE(result.status, 0);
-  EXPECT_NE(result.diagnostics.find("--crc cannot be used with --etm-output packets"), std::string::npos);
-  fixture.expectNoCsv();
+  writeTestFile(fixture.path("image.hex"), ":0210000000BF2F\n:00000001FF\n");
+  std::vector<std::uint8_t> bytes;
+  // Alternate execution at the mapped NOP and the unmapped address, synchronizing before each.
+  for (const auto address : {0x1000U, 0x2000U, 0x1000U, 0x2000U}) {
+    const auto high = static_cast<std::uint8_t>(address >> 8U);
+    bytes.insert(bytes.end(), {0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, 0x01U, high, 0U, 0U, 0x84U, 0x66U});
+  }
+  const auto raw = FormattedTraceTestSupport::memoryAlignedFrames({{34U, bytes}});
+  writeTestFile(fixture.path("capture.TB.raw"), std::string(raw.begin(), raw.end()));
+  const auto result = fixture.run({"--csv"});
+  ASSERT_EQ(result.status, 0) << result.diagnostics;
+  const auto warning = result.diagnostics.find("[warning] Instruction image gap");
+  ASSERT_NE(warning, std::string::npos);
+  EXPECT_EQ(result.diagnostics.find("[warning]", warning + 1U), std::string::npos);
+  const auto lines = readTestLines(fixture.path("capture.TB.csv"));
+  EXPECT_EQ(std::count(lines.begin(), lines.end(), ",34,etmv3,,,0x01,0x00001000,,0xbf00,"), 2);
+  EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
+    return line.find("Instruction image gap (packet fallback)") != std::string::npos;
+  }), 2);
 }
 
 TEST(CtraceUnitTests, testEtmFileDecodeEmptyConfiguredSourceKeepsSchemaBeforeFilters)
 {
-  for (const auto* mode : {"instructions", "packets"}) {
+  for (const auto* mode : {"pc", "packets"}) {
     EtmFileFixture fixture;
     fixture.capture("capture", EtmFileFixture::inventory(), false);
-    const auto result = fixture.run({"--csv", "--etm-output", mode, "--type", "itm"});
+    const auto result = fixture.run({"--csv", "--instructions", mode, "--type", "itm"});
     EXPECT_EQ(result.status, 0) << result.diagnostics;
     EXPECT_EQ(result.diagnostics.find("synchronization"), std::string::npos);
     EXPECT_EQ(result.diagnostics.find("SYNC"), std::string::npos);
-    const auto lines = readTestLines(fixture.path(std::string("capture.TB.") + mode + ".csv"));
+    const auto lines = readTestLines(fixture.path("capture.TB.csv"));
     ASSERT_EQ(lines.size(), 1U);
-    EXPECT_EQ(lines.front(), std::string(mode) == "instructions"
-        ? "cycles,stream,type,packet,index,value,pc,address,execution,note"
-        : "cycles,stream,type,packet,index,value,pc,address,packet_size,packet_bytes,note");
-    EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.csv")));
+    EXPECT_EQ(lines.front(), "cycles,stream,type,packet,index,value,pc,address,opcode,note");
   }
 }
 
@@ -326,7 +376,7 @@ TEST(CtraceUnitTests, testEtmFileDecodeDefaultWithoutOutputStillLoadsAndValidate
 {
   EtmFileFixture valid;
   valid.capture();
-  const auto result = valid.run({"--crc", "9ebed97e"});
+  const auto result = valid.run({});
   EXPECT_EQ(result.status, 0) << result.diagnostics;
   valid.expectNoCsv();
   EXPECT_FALSE(std::filesystem::exists(valid.path("capture.TB.ctf")));
@@ -340,20 +390,20 @@ TEST(CtraceUnitTests, testEtmFileDecodeDefaultWithoutOutputStillLoadsAndValidate
 
 TEST(CtraceUnitTests, testEtmFileDecodeFilteredIncompleteEofKeepsFailureWithoutGlobalAbort)
 {
-  for (const auto* mode : {"instructions", "packets"}) {
+  for (const auto* mode : {"pc", "packets"}) {
     EtmFileFixture fixture;
     fixture.capture();
     const std::vector<std::uint8_t> bytes{
         0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, 0x01U, 0x10U, 0U, 0U, 0x88U, 0x66U, 0x95U};
     const auto raw = FormattedTraceTestSupport::memoryAlignedFrames({{34U, bytes}});
     writeTestFile(fixture.path("capture.TB.raw"), std::string(raw.begin(), raw.end()));
-    const auto result = fixture.run({"--csv", "--etm-output", mode, "--type", "itm", "--verbose"});
+    const auto result = fixture.run({"--csv", "--instructions", mode, "--type", "error", "--verbose"});
     EXPECT_EQ(result.status, 1) << result.diagnostics;
-    EXPECT_NE(result.diagnostics.find("incomplete_eot"), std::string::npos) << result.diagnostics;
+    EXPECT_NE(result.diagnostics.find("INCOMPLETE_EOT."), std::string::npos) << result.diagnostics;
     EXPECT_EQ(result.diagnostics.find("Decode aborted"), std::string::npos);
-    const auto csv = readTestTextFile(fixture.path(std::string("capture.TB.") + mode + ".csv"));
+    const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
     EXPECT_EQ(csv.find("Decode aborted"), std::string::npos);
-    EXPECT_EQ(csv.find(",ETMv3,"), std::string::npos);
+    EXPECT_EQ(csv.find(",etmv3,"), std::string::npos);
   }
 }
 
@@ -364,8 +414,8 @@ TEST(CtraceUnitTests, testEtmFileDecodeAllReportsUnsupportedCtfWhileRetainingCsv
   const auto result = fixture.run({"--all"});
   EXPECT_NE(result.status, 0);
   EXPECT_NE(result.diagnostics.find("CTF output does not support selected ETM sources"), std::string::npos);
-  const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-  EXPECT_NE(csv.find(",INSTRUCTION,"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
   EXPECT_EQ(csv.find("Decode aborted"), std::string::npos);
   EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.ctf")));
   EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.traceanalysis.xml")));
@@ -386,8 +436,8 @@ TEST(CtraceUnitTests, testEtmDirectoryJobContinuesOtherInputsAfterImagePreflight
   EXPECT_TRUE(diagnostics.containsMessage("Cannot open code image"));
   EXPECT_TRUE(diagnostics.containsContext("input", fixture.path("Alpha.TB.raw").string()));
   fixture.expectNoCsv("Alpha");
-  const auto csv = readTestTextFile(fixture.path("Beta.TB.instructions.csv"));
-  EXPECT_NE(csv.find(",INSTRUCTION,"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("Beta.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
   EXPECT_TRUE(diagnostics.containsContext("input", fixture.path("Beta.TB.raw").string()));
 }
 
@@ -399,12 +449,11 @@ TEST(CtraceUnitTests, testEtmFileDecodeDirectJobResolvesImageAgainstYamlDirector
   auto input = TraceRunDiscovery::resolveInput(config, {fixture.path("capture.TB.raw"), "TB"});
   CliOptions options;
   options.outputFormat = OutputFormat::Csv;
-  options.crc = 0x9ebed97eU;
   CollectingDiagnosticSink diagnostics;
   FileDecodeJob(options, std::move(input), diagnostics).run();
   EXPECT_EQ(diagnostics.failureCount(), 0U);
-  EXPECT_FALSE(diagnostics.containsMessage("checksum"));
-  EXPECT_NE(readTestTextFile(fixture.path("capture.TB.instructions.csv")).find(",INSTRUCTION,"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
 }
 
 TEST(CtraceUnitTests, testEtmFileDecodeRetainsConfirmedPrefixAfterInputReadFailure)
@@ -430,11 +479,11 @@ TEST(CtraceUnitTests, testEtmFileDecodeRetainsConfirmedPrefixAfterInputReadFailu
     FileDecodeJob job(options, std::move(input), diagnostics);
     EXPECT_NO_THROW(job.run());
     EXPECT_GT(diagnostics.failureCount(), 0U);
-    const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-    EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001000,"), std::string::npos);
-    EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001002,"), std::string::npos);
+    const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+    EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+    EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001002,,0xbf00,"), std::string::npos);
     EXPECT_NE(csv.find("Decode aborted; trace incomplete"), std::string::npos);
-    EXPECT_EQ(csv.find(",eo_trace,"), std::string::npos);
+    EXPECT_EQ(csv.find(",EO_TRACE,"), std::string::npos);
   }
 }
 
@@ -456,9 +505,9 @@ TEST(CtraceUnitTests, testEtmFileDecodeSkipsAnUnconfiguredTraceIdWithoutLosingCo
   EXPECT_EQ(diagnostics.failureCount(), 0U);
   EXPECT_TRUE(diagnostics.containsMessage("skipping unsupported formatted CoreSight trace source"));
   EXPECT_TRUE(diagnostics.containsContext("stream", "18"));
-  const auto csv = readTestTextFile(fixture.path("capture.TB.instructions.csv"));
-  EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001000,"), std::string::npos);
-  EXPECT_NE(csv.find(",34,ETMv3,INSTRUCTION,,0xbf00,0x00001002,"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001002,,0xbf00,"), std::string::npos);
   EXPECT_EQ(csv.find("Decode aborted"), std::string::npos);
 }
 
@@ -471,7 +520,7 @@ public:
 protected:
   void write(const Event& event) override
   {
-    if (!failed && event.message.find("No instruction image for source") != std::string::npos) {
+    if (!failed && event.message.find("Instruction image gap") != std::string::npos) {
       failed = true;
       throw std::runtime_error("synthetic ETM completion failure");
     }
@@ -484,7 +533,8 @@ TEST(CtraceUnitTests, testEtmFileDecodeCompletionFailurePreservesThePrimaryAbort
   for (const bool inputFailed : {false, true}) {
     SCOPED_TRACE(inputFailed);
     EtmFileFixture fixture;
-    fixture.capture("capture", "");
+    fixture.elfImage("elsewhere.axf", 0x2000U, {0U, 0xbfU});
+    fixture.capture("capture", EtmFileFixture::inventory("elsewhere.axf", "elf"));
     const auto rawPath = fixture.path("capture.TB.raw");
     if (inputFailed) {
       auto bytes = readTestTextFile(rawPath);
@@ -500,12 +550,12 @@ TEST(CtraceUnitTests, testEtmFileDecodeCompletionFailurePreservesThePrimaryAbort
     }
     CliOptions options;
     options.outputFormat = OutputFormat::Csv;
-    options.selection.types = {"itm"};
+    options.selection.types = {"overflow"};
     EtmReplayFailingDiagnosticSink diagnostics;
     EXPECT_NO_THROW(FileDecodeJob(options, std::move(input), diagnostics).run());
     EXPECT_TRUE(diagnostics.failed);
     EXPECT_GT(diagnostics.failureCount(), 0U);
-    const auto lines = readTestLines(fixture.path("capture.TB.instructions.csv"));
+    const auto lines = readTestLines(fixture.path("capture.TB.csv"));
     ASSERT_GE(lines.size(), 2U);
     EXPECT_EQ(lines.back().find(",,error,,,,,,,Decode aborted; trace incomplete"), 0U);
     EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
@@ -530,4 +580,212 @@ TEST(CtraceUnitTests, testEtmFileDecodeCompletionFailurePreservesThePrimaryAbort
       EXPECT_NE(abort->detailedMessage->find("synthetic ETM completion failure"), std::string::npos);
     }
   }
+}
+
+TEST(CtraceUnitTests, testEtmMixedInputExcludesMalformedSourceBeforeImageOrDecoderSetup)
+{
+  for (const bool unknown : {false, true}) {
+    EtmFileFixture fixture;
+    fixture.mixed({0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, 1U, 0x10U, 0U, 0U, 0x95U}, unknown);
+    for (const auto selection : {"--type=itm", "--stream=1"}) {
+      const auto result = fixture.run({"--csv", selection});
+      ASSERT_EQ(result.status, 0) << result.diagnostics;
+      EXPECT_EQ(result.diagnostics.find("stream=34"), std::string::npos) << result.diagnostics;
+      EXPECT_EQ(result.diagnostics.find("stream=18") != std::string::npos, unknown);
+      const auto csv = readTestTextFile(fixture.path("capture.TB.csv"));
+      EXPECT_NE(csv.find(",1,itm,,3,0x41,,,,"), std::string::npos) << csv;
+      EXPECT_NE(csv.find(",1,itm,,3,0x42,,,,"), std::string::npos) << csv;
+      EXPECT_EQ(csv.find(",34,"), std::string::npos) << csv;
+      EXPECT_EQ(csv.find(",18,info,") != std::string::npos, unknown);
+    }
+    const auto active = fixture.run({"--csv", "--instructions=packets", "--type=etmv3", "--verbose"});
+    EXPECT_NE(active.status, 0);
+    EXPECT_NE(active.diagnostics.find("INCOMPLETE_EOT."), std::string::npos) << active.diagnostics;
+  }
+}
+
+TEST(CtraceUnitTests, testEtmDiagnosticFiltersPreserveDecoderAndImageRequirements)
+{
+  EtmFileFixture fixture;
+  fixture.capture("capture", "");
+  for (const auto type : {"error", "overflow", "etmv3"}) {
+    const auto result = fixture.run({"--csv", "--type", type, "--stream", "34"});
+    EXPECT_NE(result.status, 0);
+    EXPECT_NE(result.diagnostics.find("No instruction image for ETM stream 34"), std::string::npos);
+    fixture.expectNoCsv();
+  }
+  EXPECT_NE(fixture.run({"--type", "itm", "--stream", "1"}).status, 0);
+  fixture.expectNoCsv();
+  EXPECT_EQ(fixture.run({"--csv", "--type", "error", "overflow", "--instructions=packets"}).status, 0);
+  EXPECT_EQ(fixture.run({"--csv", "--type", "error", "overflow", "--stream", "1"}).status, 0);
+  EXPECT_EQ(fixture.run({"--csv", "--type", "trigger"}).status, 0);
+}
+
+TEST(CtraceUnitTests, testEtmMixedGlobalTimestampsSelectSourcesWithoutImages)
+{
+  EtmFileFixture fixture;
+  // I-Sync and a full ETMv3 timestamp followed by an equal partial update.
+  fixture.mixed({0U, 0U, 0U, 0U, 0U, 0x80U, 0x08U, 0x20U, 1U, 0x10U, 0U, 0U,
+                 0x42U, 0x80U, 0xa0U, 0x80U, 0x80U, 0x80U, 0x80U, 0U, 0x42U, 0U});
+  for (const auto streams : {"1", "34", "both"}) {
+    const auto result = std::string(streams) == "both" ? fixture.run({"--csv", "--type", "global_ts"})
+        : fixture.run({"--csv", "--type", "global_ts", "--stream", streams});
+    ASSERT_EQ(result.status, 0) << result.diagnostics;
+    const auto lines = readTestLines(fixture.path("capture.TB.csv"));
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), "4096,1,global_ts,,,,,,,"),
+              std::string(streams) == "34" ? 0 : 1);
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), "4096,34,global_ts,,,,,,,"),
+              std::string(streams) == "1" ? 0 : 2) << readTestTextFile(fixture.path("capture.TB.csv"));
+  }
+}
+
+TEST(CtraceUnitTests, testEtmHaltOnlyMapsMasksAndFiltersOneStreamlessRequestPerMatch)
+{
+  EtmFileFixture fixture;
+  fixture.halt({0x75U, 0x74U, 0x71U});
+  const auto path = fixture.path("TraceHalt.TB.csv");
+  const std::string trigger = ",,trigger,,,,,,,ETMv4 stream 1 (tracehalt#0)";
+  for (const auto mode : {"pc", "packets"}) {
+    const auto result = fixture.run({"--csv", "--instructions", mode});
+    ASSERT_EQ(result.status, 0) << result.diagnostics;
+    const auto lines = readTestLines(path);
+    const auto csv = readTestTextFile(path);
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), trigger), 2) << csv;
+    if (std::string(mode) == "pc") {
+      EXPECT_NE(csv.find(",1,etmv4,I_EVENT,0,,,,,\n,1,etmv4,I_EVENT,2,,,,,\n" + trigger), std::string::npos) << csv;
+      EXPECT_EQ(std::count(lines.begin(), lines.end(), ",1,etmv4,I_EVENT,2,,,,,"), 2);
+    } else {
+      EXPECT_NE(csv.find(",1,etmv4,I_EVENT,,0x05,,,,\n" + trigger),
+                std::string::npos) << csv;
+      EXPECT_NE(csv.find(",1,etmv4,I_EVENT,2,0x04,,,,"), std::string::npos);
+      EXPECT_NE(csv.find(",1,etmv4,I_EVENT,0,0x01,,,,"), std::string::npos);
+    }
+  }
+  EXPECT_EQ(fixture.run({"--csv", "--type=trigger"}).status, 0);
+  const auto lines = readTestLines(path);
+  EXPECT_EQ(std::count(lines.begin(), lines.end(), trigger), 2);
+  EXPECT_EQ(readTestTextFile(path).find(",etmv4,"), std::string::npos);
+  for (const auto stream : {"1", "0"}) {
+    EXPECT_EQ(fixture.run({"--csv", "--type", "trigger", "--stream", stream}).status, 0);
+    EXPECT_EQ(readTestTextFile(path).find(",trigger,"), std::string::npos);
+  }
+}
+
+TEST(CtraceUnitTests, testEtmTimestampPairAndLocalDeltaRemainInDifferentClockDomains)
+{
+  EtmFileFixture fixture;
+  fixture.halt({0x03U, 0x80U, 0x20U, 0x0cU, 0x02U, 0U});
+  for (const auto mode : {"pc", "packets"}) {
+    const auto result = fixture.run({"--csv", "--instructions", mode});
+    ASSERT_EQ(result.status, 0) << result.diagnostics;
+    const auto lines = readTestLines(fixture.path("TraceHalt.TB.csv"));
+    EXPECT_EQ(std::count(lines.begin(), lines.end(), "4096,1,global_ts,,,,,,,"), 2);
+    const auto first = std::find_if(lines.begin(), lines.end(), [](const auto& line) {
+      return line.find(",1,etmv4,I_TIMESTAMP,,0x1000,,,,") == 0U;
+    });
+    ASSERT_GE(lines.end() - first, 3) << readTestTextFile(fixture.path("TraceHalt.TB.csv"));
+    EXPECT_EQ(first[1], "4096,1,global_ts,,,,,,,");
+    if (std::string(mode) == "pc") {
+      EXPECT_EQ(first[2], ",1,etmv4,CYCLE_COUNT,,0x0C,,,,");
+    } else {
+      EXPECT_EQ(*first, ",1,etmv4,I_TIMESTAMP,,0x1000,,,,");
+      EXPECT_EQ(first[2].find(",1,etmv4,I_TIMESTAMP,"), 0U);
+    }
+  }
+}
+
+TEST(CtraceUnitTests, testEtmLoopbackMatchesAllApplicableSettingsWithoutDuplicatingOutput)
+{
+  EtmFileFixture fixture;
+  fixture.halt({0x75U});
+  const auto path = fixture.path("TraceHalt.ctrace-run.yml");
+  const auto yaml = readTestTextFile(path) +
+      "    - {ref: tracehalt#1, type: etmv4, stream: 1, packet: I_EVENT, index: 0}\n";
+  writeTestFile(path, yaml);
+  auto resolve = [&] {
+    return TraceRunDiscovery::resolveInput(YmlTraceRunConfigReader{}.read(path.string()),
+                                            {fixture.path("TraceHalt.TB.raw"), "TB"});
+  };
+  const auto input = resolve();
+  const auto& metadata = input.metadata();
+  const std::vector<std::string> refs{"tracehalt#0", "tracehalt#1"};
+  EXPECT_EQ(metadata.matchingReferences("etmv4", 1U, "I_EVENT", 0U), refs);
+  EXPECT_EQ(metadata.matchingReferences("etmv4", 1U, "I_EVENT"), refs);
+  EXPECT_TRUE(metadata.matchingReferences("etmv4", 1U, "I_EVENT", 2U).empty());
+  EXPECT_TRUE(metadata.matchingReferences("etmv4", 2U, "I_EVENT").empty());
+  EXPECT_EQ(metadata.matchingReferences("trigger"), std::vector<std::string>{"tracehalt#0"});
+  EXPECT_TRUE(metadata.matchingReferences("trigger", 1U).empty());
+  const auto result = fixture.run({"--csv"});
+  ASSERT_EQ(result.status, 0) << result.diagnostics;
+  const auto lines = readTestLines(fixture.path("TraceHalt.TB.csv"));
+  EXPECT_EQ(std::count(lines.begin(), lines.end(), ",,trigger,,,,,,,ETMv4 stream 1"), 1);
+
+  writeTestFile(path, yaml +
+      "    - {ref: timesync, type: etmv4, stream: 1, packet: I_TIMESTAMP}\n"
+      "    - {ref: timestamps, type: etmv4, stream: 1, packet: [I_CCNT_F1, I_CCNT_F2, I_CCNT_F3]}\n");
+  const auto timing = resolve();
+  EXPECT_EQ(timing.metadata().matchingReferences("etmv4", 1U, "I_CCNT_F2"), std::vector<std::string>{"timestamps"});
+  EXPECT_EQ(timing.metadata().matchingReferences("etmv4", 1U, "I_TIMESTAMP"), std::vector<std::string>{"timesync"});
+  EXPECT_TRUE(timing.metadata().matchingReferences("etmv4", 1U, "CYCLE_COUNT").empty());
+}
+
+TEST(CtraceUnitTests, testEtmInstructionConfigurationPreventsHaltOnlyClassification)
+{
+  for (const bool setup : {false, true}) {
+    EtmFileFixture fixture;
+    fixture.halt({0x71U});
+    const auto path = fixture.path("TraceHalt.ctrace-run.yml");
+    auto yaml = readTestTextFile(path);
+    if (setup) {
+      yaml.insert(yaml.find("  ctrace-disable:"), "    - instructions:\n");
+    } else {
+      yaml += "    - {ref: instructions, type: etmv4, stream: 1}\n";
+    }
+    writeTestFile(path, yaml);
+    const auto rejected = fixture.run({"--csv"});
+    EXPECT_NE(rejected.status, 0);
+    EXPECT_NE(rejected.diagnostics.find("No instruction image"), std::string::npos) << rejected.diagnostics;
+    const auto selected = fixture.run({"--csv", "--type", "trigger"});
+    EXPECT_EQ(selected.status, 0) << selected.diagnostics;
+    EXPECT_NE(readTestTextFile(fixture.path("TraceHalt.TB.csv")).find(",,trigger,"), std::string::npos);
+  }
+}
+
+TEST(CtraceUnitTests, testEtmNamedBufferKeepsSharedSchemaAndSyncReason)
+{
+  EtmFileFixture fixture;
+  fixture.capture();
+  const auto path = fixture.path("capture.TB_aux.raw");
+  std::filesystem::rename(fixture.path("capture.TB.raw"), path);
+  const auto result = fixture.run({"--csv", "--channel", "TB_aux", "--target", "capture"});
+  ASSERT_EQ(result.status, 0) << result.diagnostics;
+  const auto csv = readTestTextFile(fixture.path("capture.TB_aux.csv"));
+  EXPECT_NE(csv.find(",34,etmv3,I_SYNC,1,"), std::string::npos);
+  EXPECT_NE(csv.find(",34,etmv3,,,0x01,0x00001000,,0xbf00,"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(fixture.path("capture.TB.csv")));
+}
+
+TEST(CtraceUnitTests, testEtmOverflowFilterKeepsSourceFailuresVisibleOnCli)
+{
+  EtmFileFixture fixture;
+  fixture.halt({0U, 0x05U, 0x95U});
+  const auto result = fixture.run({"--csv", "--type=overflow"});
+  EXPECT_NE(result.status, 0) << result.diagnostics;
+  EXPECT_NE(result.diagnostics.find("[error]"), std::string::npos);
+  const auto csv = readTestTextFile(fixture.path("TraceHalt.TB.csv"));
+  EXPECT_NE(csv.find(",1,overflow,"), std::string::npos) << csv;
+  EXPECT_EQ(csv.find(",error,"), std::string::npos) << csv;
+}
+
+TEST(CtraceUnitTests, testEtmEventOnlyEmptyAndUnsynchronizedSources)
+{
+  EtmFileFixture fixture;
+  fixture.halt({});
+  const auto path = fixture.path("TraceHalt.TB.raw");
+  writeTestFile(path, "");
+  EXPECT_EQ(fixture.run({}).status, 0);
+  const auto raw = FormattedTraceTestSupport::memoryAlignedFrames({{1U, {0x75U, 0x74U}}});
+  writeTestFile(path, std::string(raw.begin(), raw.end()));
+  EXPECT_NE(fixture.run({"--csv"}).status, 0);
+  EXPECT_EQ(readTestTextFile(fixture.path("TraceHalt.TB.csv")).find(",trigger,"), std::string::npos);
 }

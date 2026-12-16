@@ -1321,6 +1321,32 @@ TEST(CtraceUnitTests, testCtraceRunMetaConfiguresTraceHaltWithoutInstructionSetu
   EXPECT_TRUE(metaRejects(config, "sink-level 'trigger' references must not declare 'stream'"));
 }
 
+TEST(CtraceUnitTests, testCtraceRunMetaValidatesSelectorsForProgrammaticReferences)
+{
+  auto config = EtmMetaTestFixture::configuration();
+  auto& halt = config.references.front();
+  halt.ref = "CM7/tracehalt#0";
+  halt.packets = {"I_EVENT"};
+  halt.indices = {1U};
+  EXPECT_TRUE(metaRejects(config, "expected packet I_EVENT and index 0"));
+  halt.indices = {0U};
+  config.references.push_back(routeReference("dwt", halt.ref, "CM7", std::nullopt, {2U}));
+  config.references.back().packets = {"I_EVENT"};
+  EXPECT_TRUE(metaRejects(config, "'packet' selectors require type 'etmv3' or 'etmv4'"));
+}
+
+TEST(CtraceUnitTests, testCtraceRunMetaStreamlessConditionsOnlyProgramComparators)
+{
+  auto condition = routeReference("dwt", "instructions:start#0", std::nullopt, std::nullopt, {0U});
+  EXPECT_TRUE(TraceRunSchema::isDwtConditionReference(condition));
+  EXPECT_FALSE(TraceRunSchema::contributesStreamBinding(condition));
+  EXPECT_FALSE(TraceRunSchema::hasConsumedRouteShape(condition));
+  condition.ref = "instructions:start#0x1";
+  EXPECT_FALSE(TraceRunSchema::isDwtConditionReference(condition));
+  condition.ref = "tracehalt#";
+  EXPECT_FALSE(TraceRunSchema::isDwtConditionReference(condition));
+}
+
 TEST(CtraceUnitTests, testCtraceRunMetaDoesNotAssignItmSetupToEtmOrRequireItmAnchor)
 {
   auto setup = makeTimestampSetup("CM7");

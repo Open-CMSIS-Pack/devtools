@@ -21,10 +21,8 @@
 #include "opencsd/etmv4/trc_pkt_elem_etmv4i.h"
 
 #include <algorithm>
-#include <iomanip>
 #include <limits>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -34,6 +32,7 @@ struct EtmTraceDecoder::Source {
     : config(std::move(config)), packets(storage.memoryLimit, storage.streamFactory),
       elements(storage.memoryLimit, storage.streamFactory) {}
   EtmDecodeSource config;
+  EtmRecordMapper::TimestampState timestamp;
   std::unique_ptr<V3Monitor> v3;
   std::unique_ptr<V4Monitor> v4;
   EtmRecordStore packets;
@@ -75,7 +74,8 @@ public:
       const bool synchronized = (data.type == ETM3_PKT_I_SYNC || data.type == ETM3_PKT_I_SYNC_CYCLE) &&
                                  !data.isync_info.no_address && data.addr.valid_bits >= 32U;
       m_owner.capturePacket(m_source, index,
-          EtmRecordMapper::packet(m_source.config.decoder.core, data, size, bytes), synchronized ? 7U : 0U);
+          EtmRecordMapper::packet(m_source.config.decoder.core, data, size, bytes, &m_source.timestamp),
+          synchronized ? 7U : 0U);
     } catch (...) {
       m_owner.captureFailure();
     }
@@ -114,7 +114,7 @@ public:
       }
       m_owner.capturePacket(m_source, index,
           EtmRecordMapper::packet(m_source.config.decoder.core, static_cast<const ocsd_etmv4_i_pkt&>(*packet),
-                                  size, bytes), synchronization);
+                                  size, bytes, &m_source.timestamp), synchronization);
     } catch (...) {
       m_owner.captureFailure();
     }
@@ -190,6 +190,7 @@ void EtmTraceDecoder::createDecoders(OpenCsdTreeSession& tree, OpenCsdErrorContr
       config.reg_ctrl = registers.at("ETMCR");
       source.v3 = std::make_unique<V3Monitor>(*this, source);
       const EtmV3Config decoderConfig(&config);
+      source.timestamp.width = decoderConfig.TSPkt64() ? 64U : 48U;
       tree.createDecoder(OCSD_BUILTIN_DCD_ETMV3, flags, decoderConfig);
       tree.attachDecoderCallbacks(channel, *source.v3);
     } else {
@@ -209,6 +210,7 @@ void EtmTraceDecoder::createDecoders(OpenCsdTreeSession& tree, OpenCsdErrorContr
       config.reg_configr = registers.at("TRCCONFIGR");
       source.v4 = std::make_unique<V4Monitor>(*this, source);
       const EtmV4Config decoderConfig(&config);
+      source.timestamp.width = decoderConfig.TimeStampSize();
       tree.createDecoder(OCSD_BUILTIN_DCD_ETMV4I, flags, decoderConfig);
       tree.attachDecoderCallbacks(channel, *source.v4);
     }
@@ -259,7 +261,7 @@ void EtmTraceDecoder::capturePacket(Source& source, std::uint64_t index, EtmTrac
   if (EtmRecordMapper::isError(packet)) {
     source.packetError = true;
     source.cutoff = source.cutoff.has_value() ? std::min(*source.cutoff, index) : index;
-    if (packet.packet == "incomplete_eot") {
+    if (packet.packet == "INCOMPLETE_EOT." || packet.packet == "I_INCOMPLETE_EOT") {
       source.incompletePacket = true;
     } else {
       source.malformedPackets.insert(index);
@@ -282,7 +284,10 @@ ocsd_datapath_resp_t EtmTraceDecoder::element(ocsd_trc_index_t index, std::uint8
   if (data.elem_type == OCSD_GEN_TRC_ELEM_NO_SYNC && state.recoveryStart) {
     record.origin = std::max(record.origin, *state.recoveryStart);
   }
-  record.output = EtmRecordMapper::element(state.config.decoder.core, data);
+  // The instruction decoder reads range flags directly from the stored element.
+  if (data.elem_type != OCSD_GEN_TRC_ELEM_INSTR_RANGE) {
+    record.output = EtmRecordMapper::element(state.config.decoder.core, data);
+  }
   record.element = data;
   record.element->ptr_extended_data = nullptr;
   record.element->extended_data = 0U;
@@ -361,6 +366,7 @@ void EtmTraceDecoder::resetRoute(std::uint8_t channel, ocsd_trc_index_t index)
     state.recoveryStart = index;
   }
   state.synchronized = false;
+  state.timestamp.complete = false;
   state.traceInfoSeen = false;
   state.addressSeen = false;
   state.contextSeen = false;
@@ -443,7 +449,7 @@ ocsd_datapath_resp_t EtmTraceDecoder::completeOperation(ocsd_datapath_resp_t res
     EtmRecordStore operationDiagnostics(m_storage.memoryLimit, m_storage.streamFactory);
     state.packetTransaction->rewind();
     while (auto record = state.packetTransaction->next()) {
-      if (record->output.packet == "notsync" && !state.synchronized && !state.recoveryStart) {
+      if (EtmRecordMapper::isNotSync(record->output) && !state.synchronized && !state.recoveryStart) {
         state.skippedBytes += record->output.packetSize.value_or(0U);
       }
       if (!recovering && (m_mode == EtmOutputMode::Packets || !state.config.image) &&
@@ -458,7 +464,9 @@ ocsd_datapath_resp_t EtmTraceDecoder::completeOperation(ocsd_datapath_resp_t res
         }
         state.addressSeen = state.addressSeen || (record->synchronization & 2U) != 0U;
         state.contextSeen = state.contextSeen || (record->synchronization & 4U) != 0U;
-        if (state.traceInfoSeen && state.addressSeen && state.contextSeen) {
+        const bool aligned = state.config.eventOnly &&
+            (record->output.packet == "A_SYNC" || record->output.packet == "I_ASYNC");
+        if (aligned || (state.traceInfoSeen && state.addressSeen && state.contextSeen)) {
           // Context can remain speculative until a terminal DISCARD. Its complete
           // observed protocol state still proves that synchronization was reached.
           state.synchronized = true;
@@ -469,8 +477,9 @@ ocsd_datapath_resp_t EtmTraceDecoder::completeOperation(ocsd_datapath_resp_t res
           }
         }
       }
-      if (record->output.packet != "ignore" && !EtmRecordMapper::isStatus(record->output)) {
-        state.terminalDiscard = record->output.packet == "discard";
+      if (record->output.packet != "IGNORE" && record->output.packet != "I_IGNORE" &&
+          !EtmRecordMapper::isStatus(record->output)) {
+        state.terminalDiscard = record->output.packet == "I_DISCARD";
       }
       if (EtmRecordMapper::isError(record->output)) {
         EtmRecord issueRecord;
@@ -552,12 +561,70 @@ void EtmTraceDecoder::issue(Source& source, std::uint64_t origin, TraceMessage m
   m_output.append(event);
 }
 
+void EtmTraceDecoder::emitCycles(Source& state, std::uint64_t origin, std::uint32_t delta)
+{
+  EtmTraceEvent cycles;
+  cycles.core = state.config.decoder.core;
+  cycles.packet = "CYCLE_COUNT";
+  cycles.value = delta;
+  emit(state, origin, std::move(cycles));
+}
+
+void EtmTraceDecoder::emitPacket(Source& state, std::uint64_t origin, EtmTraceEvent packet, bool fallback)
+{
+  const bool timestamp = packet.packet == "TIMESTAMP" || packet.packet == "I_TIMESTAMP";
+  const auto ticks = timestamp ? packet.value : std::nullopt;
+  const auto delta = packet.timestampCycles;
+  const bool event = packet.packet == "I_EVENT";
+  const auto mask = event ? packet.value.value_or(0U) : 0U;
+  const bool halt = packet.packet == "TRIGGER" || (mask & 1U) != 0U;
+  const bool sync = packet.packet == "I_SYNC" || packet.packet == "I_SYNC_CYCLE";
+  const bool overflow = packet.packet == "I_OVERFLOW" || (sync && packet.index == iSync_TraceRestartAfterOverflow);
+  const bool status = EtmRecordMapper::isStatus(packet);
+  const bool packets = m_mode == EtmOutputMode::Packets || fallback;
+  if (event && !packets) {
+    packet.value.reset();
+    packet.packetSize.reset();
+    packet.packetBytes.clear();
+    for (std::uint32_t bit = 0U; bit < 4U; ++bit) {
+      if ((mask & (1U << bit)) != 0U) {
+        packet.index = bit;
+        emit(state, origin, packet);
+      }
+    }
+  } else if (packets || status || timestamp || sync || halt || packet.packet == "I_TRACE_ON" ||
+             EtmRecordMapper::cancels(packet)) {
+    emit(state, origin, std::move(packet));
+  }
+  if (ticks) {
+    TraceEvent global(GlobalTimestampTraceEvent{*ticks});
+    global.route = state.config.route;
+    global.index = origin;
+    m_output.append(global);
+  }
+  if (delta && m_mode == EtmOutputMode::Instructions) {
+    emitCycles(state, origin, *delta);
+  }
+  if (overflow) {
+    TraceEvent loss(OverflowTraceEvent{});
+    loss.route = state.config.route;
+    loss.index = origin;
+    m_output.append(loss);
+  }
+  if (halt && !state.config.haltRefs.empty()) {
+    EtmTraceEvent trigger;
+    trigger.core = state.config.decoder.core;
+    trigger.trigger = true;
+    if (state.config.haltRefs.size() == 1U) {
+      trigger.fields.emplace_back("ref", state.config.haltRefs.front());
+    }
+    emit(state, origin, std::move(trigger));
+  }
+}
+
 void EtmTraceDecoder::replay(Source& state)
 {
   const bool hasImage = m_mode == EtmOutputMode::Instructions && state.config.image;
-  if (m_mode == EtmOutputMode::Instructions && !hasImage) {
-    report(state, DiagnosticSink::Severity::Warning, formatMessage(MessageId::EtmNoImage));
-  }
   std::unique_ptr<EtmInstructionDecoder> classifier;
   if (hasImage) {
     const auto control = state.config.decoder.registers.at(
@@ -572,7 +639,7 @@ void EtmTraceDecoder::replay(Source& state)
   std::optional<std::uint64_t> lastElementOrigin;
   while (packet.has_value() || element.has_value()) {
     const auto origin = packet.has_value() ? packet->origin : element->origin;
-    bool hasInstructions = false;
+    const bool wasInGap = gap;
     bool gapAtOrigin = false;
     if (packet && packet->recoveryStart) {
       issue(state, packet->origin, TraceRecovery{TraceRecoveryKind::EtmResumed,
@@ -593,9 +660,6 @@ void EtmTraceDecoder::replay(Source& state)
           });
           if (result == EtmInstructionDecoder::ExpandResult::Complete) {
             gap = false;
-            if (element->origin == origin) {
-              hasInstructions = true;
-            }
           } else {
             gap = true;
             gapAtOrigin = gapAtOrigin || element->origin == origin;
@@ -610,39 +674,33 @@ void EtmTraceDecoder::replay(Source& state)
           } else if (generic.elem_type == OCSD_GEN_TRC_ELEM_NO_SYNC) {
             gap = false;
           }
-          emit(state, element->origin, std::move(element->output));
+          // Packet callbacks own events and timestamps, even when the generic decoder
+          // delays their delivery. A wire trace-on replaces its generic notification.
+          const bool traceOn = generic.elem_type == OCSD_GEN_TRC_ELEM_TRACE_ON && packet &&
+              packet->origin == element->origin && packet->output.packet == "I_TRACE_ON";
+          if (hasImage && generic.elem_type != OCSD_GEN_TRC_ELEM_EVENT &&
+              generic.elem_type != OCSD_GEN_TRC_ELEM_TIMESTAMP &&
+              generic.elem_type != OCSD_GEN_TRC_ELEM_I_RANGE_NOPATH && !traceOn) {
+            emit(state, element->origin, std::move(element->output));
+          }
+        }
+        if (hasImage && generic.has_cc && generic.elem_type != OCSD_GEN_TRC_ELEM_CYCLE_COUNT &&
+            generic.elem_type != OCSD_GEN_TRC_ELEM_TIMESTAMP) {
+          emitCycles(state, element->origin, generic.cycle_count);
         }
       }
       element = state.elements.next();
     }
     if (packet.has_value()) {
-      const bool fallback = m_mode == EtmOutputMode::Instructions && (!hasImage || gap || gapAtOrigin);
-      const bool retain = m_mode == EtmOutputMode::Packets || fallback ||
-                          EtmRecordMapper::isStatus(packet->output) || EtmRecordMapper::cancels(packet->output);
-      if (fallback && hasImage && !state.gapReported) {
+      const bool fallback = hasImage && (gap || gapAtOrigin);
+      if (fallback && !wasInGap) {
+        packet->output.fields.emplace_back("image_gap", "1");
+      }
+      if (fallback && !state.gapReported) {
         state.gapReported = true;
         report(state, DiagnosticSink::Severity::Warning, formatMessage(MessageId::EtmImageGap));
       }
-      if (retain) {
-        if (fallback && !EtmRecordMapper::isStatus(packet->output)) {
-          packet->output.fields.emplace_back("record", "packet");
-          packet->output.fields.emplace_back("reason", hasImage ? "image_gap" : "no_image");
-          packet->output.fields.emplace_back("packet_size", std::to_string(packet->output.packetSize.value_or(0U)));
-          std::ostringstream bytes;
-          for (std::size_t i = 0U; i < packet->output.packetBytes.size(); ++i) {
-            if (i != 0U) {
-              bytes << ' ';
-            }
-            bytes << std::hex << std::setfill('0') << std::setw(2)
-                  << static_cast<unsigned int>(packet->output.packetBytes[i]);
-          }
-          packet->output.fields.emplace_back("packet_bytes", bytes.str());
-          if (hasInstructions) {
-            packet->output.fields.emplace_back("partial", "1");
-          }
-        }
-        emit(state, packet->origin, std::move(packet->output));
-      }
+      emitPacket(state, packet->origin, std::move(packet->output), fallback);
       packet = state.packets.next();
     }
   }

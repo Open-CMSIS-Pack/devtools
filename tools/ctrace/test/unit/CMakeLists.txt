@@ -85,6 +85,10 @@ target_include_directories(CtraceUnitTests PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/support"
 )
 
+target_compile_definitions(CtraceUnitTests PRIVATE
+  CTRACE_TEST_DATA_DIR="${PROJECT_SOURCE_DIR}/test/data"
+)
+
 file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/test_reports")
 add_test(
   NAME CtraceUnitTests

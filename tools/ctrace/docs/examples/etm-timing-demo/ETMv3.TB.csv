@@ -1,0 +1,3 @@
+cycles,stream,type,packet,index,value,pc,address,opcode,note
+,34,etmv3,TIMESTAMP,,0x1000,,,,
+4096,34,global_ts,,,,,,,

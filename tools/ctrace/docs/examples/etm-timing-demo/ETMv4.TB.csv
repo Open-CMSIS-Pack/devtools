@@ -1,0 +1,4 @@
+cycles,stream,type,packet,index,value,pc,address,opcode,note
+,18,etmv4,I_TIMESTAMP,,0x1000,,,,
+4096,18,global_ts,,,,,,,
+,18,etmv4,CYCLE_COUNT,,0x0C,,,,

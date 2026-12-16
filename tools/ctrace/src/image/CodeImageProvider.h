@@ -14,7 +14,6 @@
 #include <functional>
 #include <istream>
 #include <memory>
-#include <optional>
 #include <vector>
 
 /** @brief Explicitly selects one supported code-image file format. */
@@ -35,14 +34,13 @@ public:
   /** @brief Uses normal file streams unless an input factory is supplied for controlled I/O. */
   explicit CodeImageProvider(StreamFactory streamFactory = {});
 
-  /** @brief Adds a file atomically, optionally checking its complete original bytes first.
+  /** @brief Adds a file atomically.
    *
    * Identical overlapping bytes are accepted. Conflicting overlaps and invalid
    * files throw without changing previously loaded regions. Format selection and
    * processor ownership are the caller's responsibility.
    */
-  void load(const std::filesystem::path& path, CodeImageFormat format,
-            std::optional<std::uint32_t> expectedCrc32 = std::nullopt);
+  void load(const std::filesystem::path& path, CodeImageFormat format);
 
   /** @brief Copies available contiguous bytes, stopping at the first unmapped address.
    *
@@ -56,9 +54,6 @@ public:
 
   /** @brief Returns sorted, disjoint regions with adjoining ranges already merged. */
   const std::vector<Region>& regions() const noexcept;
-
-  /** @brief Calculates zlib-compatible CRC32 over the supplied original file bytes. */
-  static std::uint32_t crc32(const std::vector<std::uint8_t>& bytes) noexcept;
 
 private:
   class Reader;

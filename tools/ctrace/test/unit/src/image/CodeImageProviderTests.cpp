@@ -246,14 +246,6 @@ private:
   Buffer m_buffer;
 };
 
-TEST(CtraceUnitTests, testCodeImageCrc32MatchesZlibCheckValues)
-{
-  const std::string check = "123456789";
-  EXPECT_EQ(CodeImageProvider::crc32({check.begin(), check.end()}), 0xcbf43926U);
-  EXPECT_EQ(CodeImageProvider::crc32({}), 0U);
-  EXPECT_EQ(CodeImageProvider::crc32({0U}), 0xd202ef8dU);
-}
-
 TEST(CtraceUnitTests, testCodeImageHexExtendedAddressesAndStartRecords)
 {
   CodeImageFixture file;
@@ -392,28 +384,6 @@ TEST(CtraceUnitTests, testCodeImageHexRejectsMalformedRecords)
   }
 }
 
-TEST(CtraceUnitTests, testCodeImageOptionalCrcChecksCompleteOriginalFile)
-{
-  CodeImageFixture file;
-  const auto text = CodeImageFixture::hex(0x1000U, {1U, 2U});
-  const CodeImageFixture::Bytes bytes(text.begin(), text.end());
-  const auto expected = CodeImageProvider::crc32(bytes);
-  CodeImageProvider provider;
-  provider.load(file.write(bytes), CodeImageFormat::IntelHex, expected);
-  const auto changed = file.write(text + '\n'); // Identical mapped code, different original file bytes.
-  EXPECT_NE(CodeImageFixture::failure([&] { provider.load(changed, CodeImageFormat::IntelHex, expected); }).find("CRC32"),
-            std::string::npos);
-  provider.load(changed, CodeImageFormat::IntelHex); // Verification remains opt-in.
-  EXPECT_EQ(CodeImageFixture::read(provider, 0x1000U, 4U), (CodeImageFixture::Bytes{1U, 2U}));
-
-  const CodeImageFixture::Bytes invalid{'b', 'a', 'd'};
-  const auto invalidPath = file.write(invalid);
-  EXPECT_NE(CodeImageFixture::failure([&] { provider.load(invalidPath, CodeImageFormat::Elf, 0U); }).find("CRC32"),
-            std::string::npos);
-  EXPECT_THROW(provider.load(invalidPath, CodeImageFormat::Elf, CodeImageProvider::crc32(invalid)), std::runtime_error);
-  EXPECT_EQ(provider.regions().size(), 1U);
-}
-
 TEST(CtraceUnitTests, testCodeImageInputFailuresPreservePreviouslyLoadedBytes)
 {
   const auto text = CodeImageFixture::hex(0x1000U, {0x70U, 0x47U});
@@ -434,7 +404,7 @@ TEST(CtraceUnitTests, testCodeImageInputFailuresPreservePreviouslyLoadedBytes)
     const auto expected = fault == CodeImageFaultStream::Fault::Seek ? "Cannot determine a supported size" :
       fault == CodeImageFaultStream::Fault::ShortRead ? "Cannot read complete code image" : "changed size while reading";
     EXPECT_NE(message.find(expected), std::string::npos);
-    EXPECT_EQ(opens, 2U); // Exactly one stream supplies each load, including its size/CRC/read checks.
+    EXPECT_EQ(opens, 2U); // Each load opens its input once.
     EXPECT_EQ(CodeImageFixture::read(provider, 0x1000U, 4U), (CodeImageFixture::Bytes{0x70U, 0x47U}));
   }
 }
@@ -454,7 +424,7 @@ TEST(CtraceUnitTests, testCodeImageElfMapsExecutableSectionsAtExecutionAddresses
                                           {".bss", 0x20000020U, {}, 8U, 3U, 32U},
                                           {"nonallocated code", 0x20000040U, {3U, 4U}, 1U, 4U}}, true);
   CodeImageProvider provider;
-  provider.load(file.write(bytes), CodeImageFormat::Elf, CodeImageProvider::crc32(bytes));
+  provider.load(file.write(bytes), CodeImageFormat::Elf);
   EXPECT_EQ(CodeImageFixture::read(provider, 0x20000000U, 4U), (CodeImageFixture::Bytes{0xfeU, 0xe7U}));
   EXPECT_TRUE(CodeImageFixture::read(provider, 0x08000000U, 4U).empty()); // PT_LOAD p_paddr is not the execution map.
   EXPECT_TRUE(CodeImageFixture::read(provider, 0x20000010U, 4U).empty());

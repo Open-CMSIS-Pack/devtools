@@ -118,6 +118,7 @@ target_link_libraries(ctrace-cli
 )
 
 add_library(ctrace-trace-run STATIC
+  tracerun/TraceRunConfig.cpp
   tracerun/TraceRunDiscovery.cpp
   tracerun/CtraceRunMeta.cpp
   tracerun/YmlTraceRunConfigReader.cpp

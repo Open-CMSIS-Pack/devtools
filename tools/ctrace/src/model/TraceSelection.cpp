@@ -98,6 +98,9 @@ static std::optional<TraceEventType> typeFor(const TraceIssueEvent&)
 /** @brief Exposes both qualified ETM protocol families through their public selectors. */
 static std::optional<TraceEventType> typeFor(const EtmTraceEvent& event)
 {
+  if (event.trigger) {
+    return TraceEventType::Trigger;
+  }
   return event.core == EtmCore::CortexM4 ? TraceEventType::Etmv3 : TraceEventType::Etmv4;
 }
 
@@ -154,6 +157,9 @@ bool TraceSelection::includesRoute(const TraceRouteIdentity& route) const
 bool traceEventSelectedForOutput(const TraceEvent& event, const TraceSelection& selection)
 {
   const auto type = traceEventType(event);
+  if (type == TraceEventType::Trigger) {
+    return selection.streams.empty() && selection.includesType("trigger");
+  }
   if (!selection.includesRoute(event.route)) {
     return false;
   }

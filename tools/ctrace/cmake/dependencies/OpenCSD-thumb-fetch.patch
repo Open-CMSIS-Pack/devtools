@@ -34,7 +34,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
 
 
  #define DCD_NAME "DCD_ETMV4"
-@@ -1775,10 +1776,11 @@
+@@ -1877,10 +1878,11 @@
 -        uint32_t opcode;
 +        uint32_t opcode = 0;
          uint32_t bytesReq = 4;
@@ -48,7 +48,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
          {
              m_instr_info.opcode = opcode;
              err = instrDecode(&m_instr_info);
-@@ -1845,7 +1847,7 @@
+@@ -1969,7 +1971,7 @@
      ocsd_err_t err = OCSD_OK;
      TrcStackElemAddr *pElem = dynamic_cast<TrcStackElemAddr *>(m_P0_stack.back());  // get the address element
      etmv4_addr_val_t srcAddr = pElem->getAddr();
@@ -57,7 +57,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
      ocsd_vaddr_t currAddr = m_instr_info.instr_addr;    // get the latest decoded address.
      instr_range_t out_range;
      bool bSplitRangeOnN = getComponentOpMode() & ETE_OPFLG_PKTDEC_SRCADDR_N_ATOMS ? true : false;
-@@ -1858,7 +1860,8 @@
+@@ -1982,7 +1984,8 @@
          return err;
      }
 
@@ -67,7 +67,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
      {
          // can't access - no bytes returned - output nacc.
          err = m_out_elem.addElemType(pElem->getRootIndex(), OCSD_GEN_TRC_ELEM_ADDR_NACC);
-@@ -1917,6 +1920,7 @@
+@@ -2041,6 +2044,7 @@
              while ((instr.instr_addr < out_range.en_addr) && !bMemAccErr)
              {
                  bytesReq = 4;
@@ -75,7 +75,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
                  err = accessMemory(instr.instr_addr, getCurrMemSpace(), &bytesReq, (uint8_t *)&opcode);
                  if (err != OCSD_OK)
                  {
-@@ -1924,7 +1928,8 @@
+@@ -2048,7 +2052,8 @@
                      return err;
                  }
 
@@ -85,7 +85,7 @@ diff --git a/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp b/decoder/source/etm
                  {
                      instr.opcode = opcode;
                      err = instrDecode(&instr);
-@@ -2024,9 +2029,11 @@
+@@ -2160,9 +2165,11 @@
          // start off by reading next opcode;
          bytesReq = 4;
 +        opcode = 0;

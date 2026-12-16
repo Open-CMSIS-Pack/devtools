@@ -81,17 +81,23 @@ static std::optional<std::string> optionalAttribute(const Node& element, const s
   return node.Scalar();
 }
 
-/** @brief Reads and validates an optional processor name. */
-static std::optional<std::string> processorNameAttribute(const std::string& path, const Node& element)
+/** @brief Reads an optional metadata string without interpreting its contents as a file name. */
+static std::optional<std::string> optionalString(const std::string& path, const Node& element, std::string_view name)
 {
-  const auto node = childNode(element, "pname");
+  const auto node = childNode(element, name);
   if (!node || node.IsNull()) {
     return std::nullopt;
   }
   if (!node.IsScalar()) {
-    fail(path, node, configFieldMessage("pname", ConfigFieldProblem::ScalarString));
+    fail(path, node, configFieldMessage(name, ConfigFieldProblem::ScalarString));
   }
-  return TraceRunSchema::normalizedProcessorName(std::optional<std::string>(node.Scalar()));
+  return node.Scalar();
+}
+
+/** @brief Reads and validates an optional processor name. */
+static std::optional<std::string> processorNameAttribute(const std::string& path, const Node& element)
+{
+  return TraceRunSchema::normalizedProcessorName(optionalString(path, element, "pname"));
 }
 
 /** @brief Reads a processor name without making unrelated YAML fatal. */
@@ -352,7 +358,7 @@ public:
   static std::vector<std::string> packets(const std::string& path, const Node& reference)
   {
     const auto node = childNode(reference, "packet");
-    if (!node || node.IsNull()) {
+    if (!node) {
       return {};
     }
     if (node.IsScalar() && !node.Scalar().empty()) {
@@ -441,10 +447,16 @@ static std::optional<TraceRunFormat> parseTraceFormat(const std::string& path, c
 }
 
 /** @brief Parses scalar or sequence channel, comparator or ETM selectors from one reference. */
-static std::vector<std::uint32_t> parseIndices(const std::string& path, const Node& reference)
+static std::vector<std::uint32_t> parseIndices(const std::string& path, const Node& reference, bool strict)
 {
   const auto indexNode = childNode(reference, "index");
-  if (!indexNode || indexNode.IsNull()) {
+  if (!indexNode) {
+    return {};
+  }
+  if (strict && (indexNode.IsNull() || (indexNode.IsSequence() && indexNode.size() == 0U))) {
+    fail(path, indexNode, formatMessage(MessageId::TraceRunIndexEmpty));
+  }
+  if (indexNode.IsNull()) {
     return {};
   }
   if (indexNode.IsScalar()) {
@@ -455,7 +467,7 @@ static std::vector<std::uint32_t> parseIndices(const std::string& path, const No
   requireSequence(path, indexNode, "index");
   std::vector<std::uint32_t> indices;
   for (const auto& item : indexNode) {
-    if (item.IsNull()) {
+    if (!strict && item.IsNull()) {
       continue;
     }
     if (!item.IsScalar() || item.Scalar().empty()) {
@@ -554,18 +566,19 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
   };
 
   reference.processorName = processorNameAttribute(path, element);
+  reference.symbolFile = optionalString(path, element, "symbol-file");
   reference.stream = parseStream();
   if (TraceRunSchema::isEtmType(reference.type)) {
     if (!reference.stream.has_value()) {
       fail(path, element, formatMessage(MessageId::EtmStreamRequired));
     }
     reference.packets = TraceRunEtmReader::packets(path, element);
-    reference.indices = parseIndices(path, element);
+    reference.indices = parseIndices(path, element, true);
   } else if (reference.type == "trigger") {
-    reference.indices = parseIndices(path, element);
+    reference.indices = parseIndices(path, element, true);
   } else if (TraceRunSchema::supportsSource(reference.type)) {
     try {
-      reference.indices = parseIndices(path, element);
+      reference.indices = parseIndices(path, element, TraceRunSchema::isDwtConditionReference(reference));
     } catch (const std::runtime_error&) {
       if (diagnostics.error.empty()) {
         throw;
@@ -575,8 +588,9 @@ static std::optional<TraceRunReference> parseReference(const std::string& path, 
   if (!TraceRunSchema::isEtmType(reference.type) && childNode(element, "packet")) {
     fail(path, childNode(element, "packet"), formatMessage(MessageId::TraceRunPacketUnsupportedType));
   }
+  reference.validateSelectors(path);
   reference.registers = TraceRunEtmReader::registers(path, element, false, false);
-  if (!TraceRunSchema::isUsableReference(reference)) {
+  if (!TraceRunSchema::isUsableReference(reference) && !TraceRunSchema::isDwtConditionReference(reference)) {
     if (reference.type == "trigger") {
       reference.label = optionalAttribute(element, "label");
     }
@@ -599,6 +613,9 @@ static std::vector<TraceRunReference> parseReferences(const std::string& path, c
   const auto referencesNode = childNode(root, "ctrace-refs");
   if (!referencesNode) {
     fail(path, root, formatMessage(MessageId::ReferenceArrayMissing));
+  }
+  if (referencesNode.IsNull()) {
+    return {};
   }
   requireSequence(path, referencesNode, "ctrace-refs");
 
@@ -868,6 +885,10 @@ static std::vector<TraceRunSetup> parseSetups(const std::string& path, const Nod
         setup.line = lineNumber(item);
         setup.ordinal = currentOrdinal;
         setup.processorName = processorNameAttribute(path, item);
+        // An instruction setup without a matching ref prevents event-only classification.
+        if (childNode(item, "instructions")) {
+          setup.featurePaths.push_back(setup.processorName ? *setup.processorName + "/instructions" : "instructions");
+        }
         setups.push_back(std::move(setup));
       }
       continue;
@@ -901,15 +922,20 @@ TraceRunConfig YmlTraceRunConfigReader::read(const std::string& path) const
 
   TraceRunConfig config;
   config.path = path;
+  config.generatedBy = optionalString(path, root, "generated-by");
   config.traceFormat = parseTraceFormat(path, root);
   config.capabilities = TraceRunEtmReader::capabilities(path, root);
   config.disableRegisters = TraceRunEtmReader::disableRegisters(path, root);
   config.images = TraceRunEtmReader::images(path, root);
   config.references = parseReferences(path, root);
-  const bool preserveProcessorIdentity = !config.capabilities.empty() || !config.images.empty() ||
-      std::any_of(config.references.begin(), config.references.end(), [](const TraceRunReference& reference) {
-        return TraceRunSchema::isEtmType(reference.type);
-      });
+  const bool hasEtm = std::any_of(config.references.begin(), config.references.end(), [](const auto& reference) {
+    return TraceRunSchema::isEtmType(reference.type) || reference.type == "trigger";
+  });
+  // Legacy ITM and SWO run files predate the required disable section.
+  if (hasEtm && !childNode(root, "ctrace-disable")) {
+    fail(path, root, formatMessage(MessageId::TraceRunDisableMissing));
+  }
+  const bool preserveProcessorIdentity = hasEtm || !config.capabilities.empty() || !config.images.empty();
   config.setups = parseSetups(path, root, config.references, preserveProcessorIdentity);
   return config;
 }

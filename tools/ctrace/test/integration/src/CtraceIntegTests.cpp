@@ -325,27 +325,27 @@ void expectSyntheticCsvRoute(std::string_view csv, std::uint8_t stream, std::uin
 {
   const auto prefix = std::to_string(cycles) + "," + std::to_string(stream) + ",";
   for (const auto& expected : {
-           prefix + "itm,1,0x00,,,\n",
-           prefix + "itm,2,0x0000,,,\n",
-           prefix + "itm,3,0x00000000,,,\n",
-           prefix + "dwt,0,0x00,,,\n",
-           prefix + "dwt,1,0x0000,,,\n",
-           prefix + "dwt,2,0x00000000,,,\n",
-           prefix + "pcsample,,,,,CPU Sleeping\n",
-           prefix + "event,0,0x21,,,\n",
-           prefix + "pmu,3,0x81,,,\n",
-           std::to_string(globalTimestamp) + "," + std::to_string(stream) + ",global_ts,,,,,\n",
+           prefix + "itm,,1,0x00,,,,\n",
+           prefix + "itm,,2,0x0000,,,,\n",
+           prefix + "itm,,3,0x00000000,,,,\n",
+           prefix + "dwt,,0,0x00,,,,\n",
+           prefix + "dwt,,1,0x0000,,,,\n",
+           prefix + "dwt,,2,0x00000000,,,,\n",
+           prefix + "pcsample,,,,,,,CPU Sleeping\n",
+           prefix + "event,,0,0x21,,,,\n",
+           prefix + "pmu,,3,0x81,,,,\n",
+           std::to_string(globalTimestamp) + "," + std::to_string(stream) + ",global_ts,,,,,,,\n",
        }) {
     expectContains(csv, expected);
   }
 
   std::ostringstream addressRow;
-  addressRow << prefix << "dwt,3,,0x" << std::hex << std::setfill('0') << std::setw(8) << pc << ",0x" << std::setw(4)
-             << address << ",\n";
+  addressRow << prefix << "dwt,,3,,0x" << std::hex << std::setfill('0') << std::setw(8) << pc << ",0x" << std::setw(4)
+             << address << ",,\n";
   expectContains(csv, addressRow.str());
-  expectContains(csv, prefix + "dwt,3,,,,\n");
+  expectContains(csv, prefix + "dwt,,3,,,,,\n");
   expectContains(csv,
-                 prefix + "overflow,,,,,Trace overflow; timestamp discontinuity\n");
+                 prefix + "overflow,,,,,,,Trace overflow; timestamp discontinuity\n");
 }
 
 void expectSyntheticCtfRoute(const std::filesystem::path& streamPath, std::uint8_t traceBusId,
@@ -401,7 +401,7 @@ void expectCompleteSyntheticCsv(const std::filesystem::path& csvPath)
   EXPECT_EQ(countCsvStreamRows(csv, "1"), 13U);
   EXPECT_EQ(countCsvStreamRows(csv, "2"), 13U);
   EXPECT_EQ(countCsvStreamRows(csv, "0"), 0U);
-  expectContains(csv, ",0,info,,,,,");
+  expectContains(csv, ",0,info,,,,,,,");
   expectContains(csv, " bytes skipped: null source ID");
 }
 
@@ -636,8 +636,8 @@ void expectChannelArtifacts(const std::filesystem::path& directory, std::string_
     std::ostringstream value;
     value << std::hex << static_cast<unsigned>(fixture.value);
     EXPECT_EQ(traceCsvRows(readTestTextFile(csvPath)),
-              "cycles,stream,type,index,value,pc,address,note\n" + prefix + "itm,1,0x" + value.str() + ",,,\n" +
-                  prefix + "pcsample,,,,,CPU Sleeping\n");
+              "cycles,stream,type,packet,index,value,pc,address,opcode,note\n" + prefix + "itm,,1,0x" + value.str() + ",,,,\n" +
+                  prefix + "pcsample,,,,,,,CPU Sleeping\n");
   }
   if (ctf) {
     expectNonEmptyFile(ctfPath / "metadata");
@@ -738,11 +738,11 @@ void writePcSamplingFixture(const std::filesystem::path& directory, const std::f
 /** @brief Verifies marker notes without mistaking their payloads for sampled PC addresses. */
 void expectPcSamplingCsv(std::string_view csv, std::string_view stream)
 {
-  const auto prefix = "," + std::string(stream) + ",pcsample,";
-  expectContains(csv, "1" + prefix + ",,0x08001234,,\n");
-  expectContains(csv, "3" + prefix + ",,,,CPU Sleeping\n");
-  expectContains(csv, "6" + prefix + ",,,,Trace prohibited\n");
-  expectContains(csv, "10" + prefix + ",,0x08005678,,\n");
+  const auto prefix = "," + std::string(stream) + ",pcsample,,";
+  expectContains(csv, "1" + prefix + ",,0x08001234,,,\n");
+  expectContains(csv, "3" + prefix + ",,,,,CPU Sleeping\n");
+  expectContains(csv, "6" + prefix + ",,,,,Trace prohibited\n");
+  expectContains(csv, "10" + prefix + ",,0x08005678,,,\n");
   EXPECT_EQ(countCsvStreamRows(csv, stream), 4U);
   expectNotContains(csv, ",error,");
   expectNotContains(csv, ",overflow,");
@@ -916,10 +916,10 @@ TEST_F(CtraceIntegTests, GeneratesCsvAndCtfWithoutEmptyGraphicalConfiguration)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "Minimal", "--all"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,pcsample,,,0x08001234,,\n"
-            "0,,itm,0,0x41,,,\n"
-            "0,,itm,1,0x42,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,pcsample,,,,0x08001234,,,\n"
+            "0,,itm,,0,0x41,,,,\n"
+            "0,,itm,,1,0x42,,,,\n",
             readTestTextFile(workDirectory() / "Minimal.SWO.csv"));
   expectNonEmptyFile(workDirectory() / "Minimal.SWO.ctf" / "metadata");
   expectNonEmptyFile(workDirectory() / "Minimal.SWO.ctf" / "stream_0");
@@ -948,9 +948,9 @@ TEST_F(CtraceIntegTests, DecodesExplicitUnformattedNamedTraceBuffer)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "Named", "--all"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,pcsample,,,0x08001234,,\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,pcsample,,,,0x08001234,,,\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "Named.TB_MTB.csv"));
   expectNonEmptyFile(workDirectory() / "Named.TB_MTB.ctf" / "metadata");
   expectNonEmptyFile(workDirectory() / "Named.TB_MTB.ctf" / "stream_0");
@@ -969,8 +969,8 @@ TEST_F(CtraceIntegTests, DefaultsNullTraceFormatToUnformattedForSwo)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "Minimal", "--csv"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "Minimal.SWO.csv"));
 }
 
@@ -1025,12 +1025,12 @@ TEST_F(CtraceIntegTests, ReportsInputsShorterThanOneFormattedFrameInFreshCsv)
       writeTestFile(directory / "Partial.TB.csv", "stale CSV data\n");
       const auto result = run({"ctrace", directory.string(), "--target", "Partial", "--csv"});
       EXPECT_EQ(size == 0U ? 0 : 1, result.exitCode) << result.stderrText;
-      std::string expectedCsv = "cycles,stream,type,index,value,pc,address,note\n";
+      std::string expectedCsv = "cycles,stream,type,packet,index,value,pc,address,opcode,note\n";
       if (size != 0U) {
         const auto message = "Incomplete formatter frame at end of file; discarded bytes: " + std::to_string(size);
         expectContains(result.stderrText, "[error] " + message);
         EXPECT_EQ(countOccurrences(result.stderrText, "[error]"), 1U);
-        expectedCsv += ",,error,,,,," + message + "\n";
+        expectedCsv += ",,error,,,,,,," + message + "\n";
       } else {
         expectNotContains(result.stderrText, "[error]");
       }
@@ -1068,12 +1068,12 @@ TEST_F(CtraceIntegTests, SkipsUnsupportedFormattedSourceOnceAndKeepsConfiguredRo
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
   EXPECT_EQ(countOccurrences(result.stderrText, "skipping unsupported formatted CoreSight trace source"), 1U);
   expectContains(result.stderrText, "stream=42");
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,1,itm,1,0x41,,,\n"
-            "0,1,itm,2,0x42,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,1,itm,,1,0x41,,,,\n"
+            "0,1,itm,,2,0x42,,,,\n",
             traceCsvRows(readTestTextFile(workDirectory() / "Mixed.TB.csv")));
   expectContains(readTestTextFile(workDirectory() / "Mixed.TB.csv"),
-                 ",42,info,,,,,4 bytes skipped: unconfigured source ID");
+                 ",42,info,,,,,,,4 bytes skipped: unconfigured source ID");
   expectNonEmptyFile(workDirectory() / "Mixed.TB.ctf" / "stream_1");
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Mixed.TB.ctf" / "stream_42"));
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Mixed.traceanalysis.xml"));
@@ -1120,9 +1120,9 @@ TEST_F(CtraceIntegTests, PublishesOutputsWithUnresolvedFormattedRouteRecovery)
   expectContains(result.stderrText, "invalid ITM packet header at raw offset 6");
   expectContains(result.stderrText, "ITM decoding did not resume before end of input at raw offset 16");
   expectContains(result.stderrText, "no later hardware SYNC; affected raw interval [6, 16) spans 10 bytes");
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,1,error,,,,,Invalid ITM packet header\n"
-            "0,1,error,,,,,No ITM resync before EOF; 10 raw bytes affected\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,1,error,,,,,,,Invalid ITM packet header\n"
+            "0,1,error,,,,,,,No ITM resync before EOF; 10 raw bytes affected\n",
             traceCsvRows(readTestTextFile(workDirectory() / "Invalid.TB.csv")));
   expectNonEmptyFile(workDirectory() / "Invalid.TB.ctf" / "metadata");
   expectNonEmptyFile(workDirectory() / "Invalid.TB.ctf" / "stream_1");
@@ -1164,11 +1164,11 @@ TEST_F(CtraceIntegTests, RecoversOneFormattedRouteWithoutLosingInterleavedOutput
   EXPECT_EQ(1, result.exitCode);
   expectContains(result.stderrText, "invalid ITM packet header at raw offset 17");
   const auto csv = readTestTextFile(workDirectory() / "Recovery.TB.csv");
-  for (const auto expected : {",1,itm,1,0x41", ",1,itm,2,0x42", ",2,itm,2,0x43", ",2,itm,3,0x44", ",2,itm,4,0x45",
-                              ",2,itm,5,0x46", ",2,error"}) {
+  for (const auto expected : {",1,itm,,1,0x41", ",1,itm,,2,0x42", ",2,itm,,2,0x43", ",2,itm,,3,0x44", ",2,itm,,4,0x45",
+                              ",2,itm,,5,0x46", ",2,error"}) {
     expectContains(csv, expected);
   }
-  expectNotContains(csv, ",2,itm,0,0x58");
+  expectNotContains(csv, ",2,itm,,0,0x58");
   expectNotContains(csv, ",1,error");
   expectNonEmptyFile(workDirectory() / "Recovery.TB.ctf" / "metadata");
   expectNonEmptyFile(workDirectory() / "Recovery.TB.ctf" / "stream_1");
@@ -1201,8 +1201,8 @@ TEST_F(CtraceIntegTests, ReportsUnassignedFormatterOnlyInputWithoutInventingRout
                  "[info] 15 bytes skipped due to missing source ID; first formatter group at raw offset 0");
   expectNotContains(result.stderrText, "no hardware ITM SYNC");
   expectNotContains(result.stderrText, "[error]");
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            ",,info,,,,,15 bytes skipped: no source ID\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            ",,info,,,,,,,15 bytes skipped: no source ID\n",
             readTestTextFile(workDirectory() / "Unassigned.TB.csv"));
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Unassigned.TB.ctf" / "stream_1"));
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Unassigned.traceanalysis.xml"));
@@ -1232,13 +1232,13 @@ TEST_F(CtraceIntegTests, DecodesFormattedCaptureAfterUnassignedPrefixAndRetainsI
       expectNotContains(result.stderrText, "[error]");
       expectNotContains(result.stderrText, "no hardware ITM SYNC");
       const auto csv = readTestTextFile(directory / "Synthetic.TB.csv");
-      const auto infoRow = ",,info,,,,," + std::to_string(prefixByte == 0U ? 30U : 1U) +
+      const auto infoRow = ",,info,,,,,,," + std::to_string(prefixByte == 0U ? 30U : 1U) +
                            " bytes skipped: no source ID\n";
       EXPECT_EQ(countOccurrences(csv, infoRow), 1U);
       EXPECT_EQ(countOccurrences(csv, " bytes skipped: null source ID"), 1U);
       EXPECT_EQ(countOccurrences(csv, " bytes skipped: reserved source ID"), prefixByte == 0xffU ? 1U : 0U);
       if (filtered) {
-        EXPECT_EQ(traceCsvRows(csv), "cycles,stream,type,index,value,pc,address,note\n");
+        EXPECT_EQ(traceCsvRows(csv), "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
         EXPECT_EQ(countOccurrences(csv, ",info,"), prefixByte == 0xffU ? 3U : 2U);
       } else {
         expectCompleteSyntheticCsv(directory / "Synthetic.TB.csv");
@@ -1267,11 +1267,11 @@ TEST_F(CtraceIntegTests, ReportsNeverSynchronizedFormattedRouteAndKeepsHealthyOu
   expectContains(result.stderrText, "8 bytes skipped: no SYNC");
   expectContains(result.stderrText, "stream=2");
   const auto csv = readTestTextFile(workDirectory() / "Synthetic.TB.csv");
-  expectContains(csv, ",,info,,,,,15 bytes skipped: no source ID");
-  expectContains(csv, "0,1,itm,1,0x41,,,\n");
-  EXPECT_EQ(countOccurrences(csv, "0,2,error,,,,,No ITM SYNC before EOF\n"),
+  expectContains(csv, ",,info,,,,,,,15 bytes skipped: no source ID");
+  expectContains(csv, "0,1,itm,,1,0x41,,,,\n");
+  EXPECT_EQ(countOccurrences(csv, "0,2,error,,,,,,,No ITM SYNC before EOF\n"),
             1U);
-  EXPECT_EQ(countOccurrences(csv, ",2,info,,,,,8 bytes skipped: no SYNC\n"),
+  EXPECT_EQ(countOccurrences(csv, ",2,info,,,,,,,8 bytes skipped: no SYNC\n"),
             1U);
   expectNotContains(csv, ",1,error,");
   expectNotContains(csv, ",2,itm,");
@@ -1305,12 +1305,12 @@ TEST_F(CtraceIntegTests, ReportsInitialRoutedByteSkipsAndDecodesAfterRealHardwar
   expectNotContains(result.stderrText, "no hardware ITM SYNC");
   const auto csv = readTestTextFile(workDirectory() / "Synthetic.TB.csv");
   constexpr std::string_view compactSkipped{"3 bytes skipped: no SYNC"};
-  EXPECT_EQ(countOccurrences(csv, ",1,info,,,,," + std::string(compactSkipped) + "\n"), 1U);
+  EXPECT_EQ(countOccurrences(csv, ",1,info,,,,,,," + std::string(compactSkipped) + "\n"), 1U);
   EXPECT_EQ(countOccurrences(csv, compactSkipped), 1U);
   expectNotContains(csv, "first formatter group");
-  expectContains(csv, "0,1,itm,1,0x41,,,\n");
-  expectContains(csv, "0,2,itm,1,0x42,,,\n");
-  EXPECT_LT(csv.find(compactSkipped), csv.find("0,1,itm,1,0x41,,,\n"));
+  expectContains(csv, "0,1,itm,,1,0x41,,,,\n");
+  expectContains(csv, "0,2,itm,,1,0x42,,,,\n");
+  EXPECT_LT(csv.find(compactSkipped), csv.find("0,1,itm,,1,0x41,,,,\n"));
   expectNotContains(csv, ",1,error,");
   expectNotContains(csv, ",2,error,");
   expectNotContains(csv, ",sync,");
@@ -1333,9 +1333,9 @@ TEST_F(CtraceIntegTests, ExpandsDwtEventCountersAcrossCsvAndCtf)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "Events", "--all"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,event,0,0x21,,,\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,event,,0,0x21,,,,\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "Events.SWO.csv"));
   expectContains(readTestTextFile(workDirectory() / "Events.SWO.ctf" / "metadata"), "name = \"DWT_EVENT\"");
   expectNonEmptyFile(workDirectory() / "Events.SWO.ctf" / "stream_0");
@@ -1376,11 +1376,11 @@ TEST_F(CtraceIntegTests, ConvertsDwtMatchAcrossCsvAndCtf)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "trace-match", "--all"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "1,,dwt,0,,,,\n"
-            "3,,dwt,1,,,,\n"
-            "6,,dwt,2,,,,\n"
-            "10,,dwt,3,,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "1,,dwt,,0,,,,,\n"
+            "3,,dwt,,1,,,,,\n"
+            "6,,dwt,,2,,,,,\n"
+            "10,,dwt,,3,,,,,\n",
             readTestTextFile(workDirectory() / "trace-match.SWO.csv"));
 
   const auto records = CtfTestSupport::readCtfRecords(workDirectory() / "trace-match.SWO.ctf" / "stream_0");
@@ -1477,7 +1477,7 @@ TEST_F(CtraceIntegTests, DoesNotSelectPcSamplingMarkersAsErrors)
   EXPECT_EQ(result.exitCode, 0) << result.stderrText;
   expectNotContains(result.stderrText, "[error]");
   EXPECT_EQ(readTestTextFile(workDirectory() / "trace-pc-sample.SWO.csv"),
-            "cycles,stream,type,index,value,pc,address,note\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
   EXPECT_TRUE(CtfTestSupport::readCtfRecords(workDirectory() / "trace-pc-sample.SWO.ctf" / "stream_0").empty());
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "trace-pc-sample.traceanalysis.xml"));
 }
@@ -1510,10 +1510,10 @@ TEST_F(CtraceIntegTests, RetainsProhibitedOnlyTraceDataWithoutGeneratingEmptyXml
                              "--type", "pcsample"});
     EXPECT_EQ(result.exitCode, 0) << result.stderrText;
     expectNotContains(result.stderrText, "[error]");
-    auto expectedCsv = std::string("cycles,stream,type,index,value,pc,address,note\n6,") +
-                       (formatted ? "1" : "") + ",pcsample,,,,,Trace prohibited\n";
+    auto expectedCsv = std::string("cycles,stream,type,packet,index,value,pc,address,opcode,note\n6,") +
+                       (formatted ? "1" : "") + ",pcsample,,,,,,,Trace prohibited\n";
     if (formatted) {
-      expectedCsv += ",0,info,,,,,4 bytes skipped: null source ID\n";
+      expectedCsv += ",0,info,,,,,,,4 bytes skipped: null source ID\n";
       expectContains(result.stderrText, "4 bytes skipped: null source ID");
     }
     EXPECT_EQ(readTestTextFile(directory / (baseName + ".csv")), expectedCsv);
@@ -1554,7 +1554,7 @@ TEST_F(CtraceIntegTests, ConvertsCapturedDwtEventCountersAcrossOverflow)
     expectNotContains(compact.stderrText, field);
   }
   const auto compactCsv = readTestTextFile(workDirectory() / "trace-event.SWO.csv");
-  expectContains(compactCsv, "796135,,overflow,,,,,Trace overflow; timestamp discontinuity\n");
+  expectContains(compactCsv, "796135,,overflow,,,,,,,Trace overflow; timestamp discontinuity\n");
 
   const auto result = run({"ctrace", "--verbose", workDirectory().string(), "--target", "trace-event", "--all"});
   EXPECT_EQ(result.exitCode, 0) << result.stderrText;
@@ -1575,13 +1575,13 @@ TEST_F(CtraceIntegTests, ConvertsCapturedDwtEventCountersAcrossOverflow)
 
   const auto csv = readTestTextFile(workDirectory() / "trace-event.SWO.csv");
   EXPECT_EQ(csv, compactCsv);
-  EXPECT_EQ(countOccurrences(csv, ",,event,0,"), 5797U);
-  EXPECT_EQ(countOccurrences(csv, ",,event,0,0x04,,,"), 3073U);
+  EXPECT_EQ(countOccurrences(csv, ",,event,,0,"), 5797U);
+  EXPECT_EQ(countOccurrences(csv, ",,event,,0,0x04,,,,"), 3073U);
   EXPECT_EQ(countOccurrences(csv, ",,overflow,"), 1U);
   EXPECT_EQ(countOccurrences(csv, ",,error,"), 0U);
-  const auto regularEvent = csv.find("62,,event,0,0x20,,,");
+  const auto regularEvent = csv.find("62,,event,,0,0x20,,,,");
   const auto overflow = csv.find("796135,,overflow,");
-  const auto sleepEvent = csv.find("796854,,event,0,0x04,,,");
+  const auto sleepEvent = csv.find("796854,,event,,0,0x04,,,,");
   ASSERT_NE(regularEvent, std::string::npos);
   ASSERT_NE(overflow, std::string::npos);
   ASSERT_NE(sleepEvent, std::string::npos);
@@ -1622,9 +1622,9 @@ TEST_F(CtraceIntegTests, ReportsInvalidDwtEventCounterWithoutPartialDecode)
   EXPECT_EQ(1, result.exitCode);
   expectContains(result.stderrText, "unsupported DWT event-counter payload: size 1, value 0x41");
   expectContains(result.stderrText, "raw_offset=6");
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,error,,,,,Invalid DWT counter\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,error,,,,,,,Invalid DWT counter\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "InvalidEvent.SWO.csv"));
 }
 
@@ -1642,9 +1642,9 @@ TEST_F(CtraceIntegTests, ExpandsPmuEventCountersAcrossCsvAndCtf)
 
   const auto result = run({"ctrace", workDirectory().string(), "--target", "Pmu", "--all"});
   EXPECT_EQ(0, result.exitCode) << result.stderrText;
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,pmu,3,0x81,,,\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,pmu,,3,0x81,,,,\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "Pmu.SWO.csv"));
   expectContains(readTestTextFile(workDirectory() / "Pmu.SWO.ctf" / "metadata"), "name = \"PMU_EVENT\"");
   expectNonEmptyFile(workDirectory() / "Pmu.SWO.ctf" / "stream_0");
@@ -1668,9 +1668,9 @@ TEST_F(CtraceIntegTests, ReportsInvalidPmuEventCounterWithoutPartialDecode)
   EXPECT_EQ(1, result.exitCode);
   expectContains(result.stderrText, "unsupported PMU event-counter payload: size 1, value 0x0");
   expectContains(result.stderrText, "raw_offset=6");
-  EXPECT_EQ("cycles,stream,type,index,value,pc,address,note\n"
-            "0,,error,,,,,Invalid PMU counter\n"
-            "0,,itm,1,0x41,,,\n",
+  EXPECT_EQ("cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,error,,,,,,,Invalid PMU counter\n"
+            "0,,itm,,1,0x41,,,,\n",
             readTestTextFile(workDirectory() / "InvalidPmu.SWO.csv"));
 }
 
@@ -2043,12 +2043,12 @@ TEST_F(CtraceIntegTests, IntersectsChannelSelectionWithTargetTypeAndStreamFilter
                            "-c", "SWO", "--channel", "TB_ETB", "--type", "itm", "--stream", "1"});
   EXPECT_EQ(result.exitCode, 0) << result.stderrText;
   EXPECT_EQ(readTestTextFile(workDirectory() / "Selected.SWO.csv"),
-            "cycles,stream,type,index,value,pc,address,note\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Selected.SWO.ctf" / "stream_0"));
   expectNotContains(readTestTextFile(workDirectory() / "Selected.SWO.ctf" / "metadata"), "\nstream {");
   expectChannelArtifacts(workDirectory(), "Selected", kChannelFixtures[1U], false, false);
   EXPECT_EQ(traceCsvRows(readTestTextFile(workDirectory() / "Selected.TB_ETB.csv")),
-            "cycles,stream,type,index,value,pc,address,note\n3,1,itm,1,0x43,,,\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n3,1,itm,,1,0x43,,,,\n");
   const auto records = CtfTestSupport::readCtfRecords(workDirectory() / "Selected.TB_ETB.ctf" / "stream_1",
                                                      CtfStreamWriter::EventContextLayout::RouteLabeled);
   ASSERT_EQ(records.size(), 1U);
@@ -2084,7 +2084,7 @@ TEST_F(CtraceIntegTests, ContinuesOtherChannelsAndTargetsAfterIncompleteFormatte
     expectChannelArtifacts(workDirectory(), "Beta", fixture, true, true);
   }
   expectContains(readTestTextFile(workDirectory() / "Alpha.TB.csv"),
-                 ",,error,,,,,Incomplete formatter frame at end of file; discarded bytes: 13");
+                 ",,error,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 13");
   expectNotContains(readTestTextFile(workDirectory() / "Alpha.TB.csv"), "csv sentinel");
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Alpha.TB.ctf" / "sentinel"));
   expectNonEmptyFile(workDirectory() / "Alpha.TB.ctf" / "metadata");
@@ -2127,10 +2127,10 @@ TEST_F(CtraceIntegTests, CombinesSwoAndTbViewsWithoutMergingReusedStreamIds)
     }
 
     const auto swoCsv = readTestTextFile(directory / "Combined.SWO.csv");
-    expectContains(swoCsv, std::string("10,") + (formattedSwo ? "1" : "") + ",dwt,0,0x2a,,,\n");
+    expectContains(swoCsv, std::string("10,") + (formattedSwo ? "1" : "") + ",dwt,,0,0x2a,,,,\n");
     expectNotContains(swoCsv, ",pcsample,");
     const auto tbCsv = readTestTextFile(directory / "Combined.TB.csv");
-    expectContains(tbCsv, "20,1,pcsample,,,,,CPU Sleeping\n");
+    expectContains(tbCsv, "20,1,pcsample,,,,,,,CPU Sleeping\n");
     expectNotContains(tbCsv, ",dwt,");
     for (const auto channel : {"SWO", "TB"}) {
       const bool swo = std::string_view(channel) == "SWO";
@@ -2265,7 +2265,7 @@ TEST_F(CtraceIntegTests, AppliesTypeAndStreamFiltersIndependentlyToEveryChannel)
     EXPECT_FALSE(std::filesystem::exists(workDirectory() / (base + ".traceanalysis.xml")));
     const auto ctfDirectory = workDirectory() / (base + ".ctf");
     if (fixture.channel == "SWO") {
-      EXPECT_EQ(csv, "cycles,stream,type,index,value,pc,address,note\n");
+      EXPECT_EQ(csv, "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
       EXPECT_FALSE(std::filesystem::exists(ctfDirectory / "stream_0"));
       expectNotContains(readTestTextFile(ctfDirectory / "metadata"), "\nstream {");
       continue;
@@ -2682,9 +2682,9 @@ TEST_F(CtraceIntegTests, RecoversAtHardwareSyncAfterResetDiscontinuity)
   expectNotContains(csv, ",itm,");
   const auto recoveryError = csv.find("Invalid ITM packet sequence");
   const auto dataLoss =
-      csv.find("0,,error,,,,,116 raw bytes without usable ITM packets");
-  const auto firstResumedEvent = csv.find("271773258,,dwt,0,0x00,,,");
-  const auto lateResumedEvent = csv.find("425766493,,dwt,0,0x2a,,,");
+      csv.find("0,,error,,,,,,,116 raw bytes without usable ITM packets");
+  const auto firstResumedEvent = csv.find("271773258,,dwt,,0,0x00,,,,");
+  const auto lateResumedEvent = csv.find("425766493,,dwt,,0,0x2a,,,,");
   ASSERT_NE(std::string::npos, recoveryError);
   ASSERT_NE(std::string::npos, dataLoss);
   ASSERT_NE(std::string::npos, firstResumedEvent);
@@ -2775,8 +2775,8 @@ TEST_F(CtraceIntegTests, ReportsMalformedAsyncDetailsAndRealResynchronization)
   expectNotContains(csv, "OCSD_ERR_BAD_PACKET_SEQ");
   expectNotContains(csv, "packet=ASYNC");
   expectNotContains(csv, "packet_bytes=[00 08]");
-  expectContains(csv, ",1,itm,1,0x41");
-  expectNotContains(csv, ",1,itm,1,0x58");
+  expectContains(csv, ",1,itm,,1,0x41");
+  expectNotContains(csv, ",1,itm,,1,0x58");
   expectNonEmptyFile(workDirectory() / "Malformed.TB.ctf" / "metadata");
   expectNonEmptyFile(workDirectory() / "Malformed.TB.ctf" / "stream_1");
 }
@@ -2794,8 +2794,8 @@ TEST_F(CtraceIntegTests, DecodesOnlyCompleteFormatterFramesForEveryTailLength)
   const auto control = run({"ctrace", (workDirectory() / "complete").string(), "--csv"});
   EXPECT_EQ(control.exitCode, 0) << control.stderrText;
   const auto completeCsv = readTestTextFile(workDirectory() / "complete" / "Tail.TB.csv");
-  EXPECT_EQ(countOccurrences(completeCsv, ",1,itm,1,"), 5U);
-  expectContains(completeCsv, ",1,itm,1,0x5a,,,");
+  EXPECT_EQ(countOccurrences(completeCsv, ",1,itm,,1,"), 5U);
+  expectContains(completeCsv, ",1,itm,,1,0x5a,,,,");
 
   // Exercise complete prefixes ending at and beyond the 64 KiB read-buffer boundary.
   for (const auto padding : {0U, 65520U, 65536U}) {
@@ -2811,12 +2811,12 @@ TEST_F(CtraceIntegTests, DecodesOnlyCompleteFormatterFramesForEveryTailLength)
       expectContains(result.stderrText, "[error] " + message);
       EXPECT_EQ(countOccurrences(result.stderrText, "[error]"), 1U);
       const auto csv = readTestTextFile(directory / "Tail.TB.csv");
-      EXPECT_EQ(countOccurrences(csv, ",,error,,,,," + message + "\n"), 1U);
-      EXPECT_EQ(countOccurrences(csv, ",1,itm,1,"), 4U);
+      EXPECT_EQ(countOccurrences(csv, ",,error,,,,,,," + message + "\n"), 1U);
+      EXPECT_EQ(countOccurrences(csv, ",1,itm,,1,"), 4U);
       for (const auto value : {"0x41", "0x42", "0x43", "0x44"}) {
-        expectContains(csv, "0,1,itm,1," + std::string(value) + ",,,\n");
+        expectContains(csv, "0,1,itm,,1," + std::string(value) + ",,,,\n");
       }
-      expectNotContains(csv, ",1,itm,1,0x5a");
+      expectNotContains(csv, ",1,itm,,1,0x5a");
       expectNotContains(csv, "Decode aborted");
       EXPECT_EQ(readTestBinaryFile(directory / "Tail.TB.raw"), raw);
     }
@@ -2859,8 +2859,8 @@ TEST_F(CtraceIntegTests, KeepsFormatterTailErrorDespiteOutputFiltersAndVerboseMo
       expectContains(result.stderrText, "[error] " + tailMessage);
       EXPECT_EQ(countOccurrences(result.stderrText, "[error]"), 1U);
       const auto csv = readTestTextFile(directory / "Tail.TB.csv");
-      EXPECT_EQ(countOccurrences(csv, ",,error,,,,," + tailMessage + "\n"), 1U);
-      EXPECT_EQ(countOccurrences(csv, ",1,itm,1,0x41"), selection.includesPayload ? 1U : 0U);
+      EXPECT_EQ(countOccurrences(csv, ",,error,,,,,,," + tailMessage + "\n"), 1U);
+      EXPECT_EQ(countOccurrences(csv, ",1,itm,,1,0x41"), selection.includesPayload ? 1U : 0U);
       if (verbose) {
         EXPECT_EQ(csv, compactCsv);
       } else {
@@ -2894,7 +2894,7 @@ TEST_F(CtraceIntegTests, KeepsFormatterTailAndBadStartDiagnosticsWithoutGuessing
   const auto csv = readTestTextFile(workDirectory() / "Tail.TB.csv");
   expectContains(csv, "Invalid ITM packet sequence");
   expectContains(csv, "No ITM resync before EOF");
-  expectContains(csv, ",,error,,,,,Incomplete formatter frame at end of file; discarded bytes: 8\n");
+  expectContains(csv, ",,error,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 8\n");
   expectNotContains(csv, "stale CSV data");
   expectNotContains(csv, ",exception,");
   expectNotContains(csv, ",itm,");
@@ -2917,10 +2917,10 @@ TEST_F(CtraceIntegTests, KeepsDecodedEventsAndBothErrorsWhenItmPacketSpansDiscar
   expectContains(result.stderrText, "[error] Incomplete formatter frame at end of file; discarded bytes: 8");
   expectContains(result.stderrText, "[error] Incomplete ITM packet at EOF");
   const auto csv = readTestTextFile(workDirectory() / "Tail.TB.csv");
-  expectContains(csv, "16,1,itm,1,0x41,,,\n");
-  expectNotContains(csv, ",itm,2,");
-  expectContains(csv, ",1,error,,,,,Incomplete ITM packet at EOF\n");
-  expectContains(csv, ",,error,,,,,Incomplete formatter frame at end of file; discarded bytes: 8");
+  expectContains(csv, "16,1,itm,,1,0x41,,,,\n");
+  expectNotContains(csv, ",itm,,2,");
+  expectContains(csv, ",1,error,,,,,,,Incomplete ITM packet at EOF\n");
+  expectContains(csv, ",,error,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 8");
   EXPECT_EQ(countOccurrences(csv, "Decode aborted; trace incomplete"), 1U);
   EXPECT_FALSE(std::filesystem::exists(workDirectory() / "Tail.TB.ctf"));
   EXPECT_EQ(readTestBinaryFile(workDirectory() / "Tail.TB.raw"), raw);
@@ -2940,14 +2940,14 @@ TEST_F(CtraceIntegTests, DistinguishesMissingItmSyncFromReservedFormatterSourceI
     const auto csv = readTestTextFile(directory / "Tail.TB.csv");
     const std::string tail = "Incomplete formatter frame at end of file; discarded bytes: 8";
     expectContains(result.stderrText, "[error] " + tail);
-    expectContains(csv, ",,error,,,,," + tail + "\n");
+    expectContains(csv, ",,error,,,,,,," + tail + "\n");
     expectNotContains(csv, ",itm,");
     if (reservedIds) {
       expectNotContains(csv, "No ITM SYNC");
       expectContains(csv, "bytes skipped: reserved source ID");
       EXPECT_EQ(countOccurrences(csv, ",error,"), 1U);
     } else {
-      expectContains(csv, ",1,error,,,,,No ITM SYNC before EOF\n");
+      expectContains(csv, ",1,error,,,,,,,No ITM SYNC before EOF\n");
       expectContains(result.stderrText, "[error] No ITM SYNC before EOF");
       EXPECT_EQ(countOccurrences(csv, ",error,"), 2U);
     }
@@ -3046,10 +3046,10 @@ TEST_F(CtraceIntegTests, RetainsCsvAndUnfilteredAbortAfterIncompleteFormattedTai
       }
       const auto lines = readTestLines(csvPath);
       ASSERT_GE(lines.size(), 2U);
-      EXPECT_EQ(lines.back(), ",,error,,,,," + compactAbortMessage)
+      EXPECT_EQ(lines.back(), ",,error,,,,,,," + compactAbortMessage)
           << "the final abort is input-wide, has no cycles/index, and bypasses selection";
       EXPECT_EQ(countOccurrences(csv, "Decode aborted; trace incomplete"), 1U);
-      const auto expectedPayload = selection.includesPayload ? "42,1,itm,1,0x41,,,\n" : "";
+      const auto expectedPayload = selection.includesPayload ? "42,1,itm,,1,0x41,,,,\n" : "";
       const auto semanticRows = traceCsvRows(csv);
       if (selection.includesPayload) {
         expectContains(semanticRows, expectedPayload);
@@ -3058,8 +3058,8 @@ TEST_F(CtraceIntegTests, RetainsCsvAndUnfilteredAbortAfterIncompleteFormattedTai
       }
       EXPECT_EQ(countOccurrences(csv, ",1,error,"), selection.includesRouteError ? 1U : 0U);
       if (!selection.includesRouteError) {
-        EXPECT_EQ(semanticRows, "cycles,stream,type,index,value,pc,address,note\n" +
-                                   std::string(expectedPayload) + ",,error,,,,," + compactAbortMessage + "\n");
+        EXPECT_EQ(semanticRows, "cycles,stream,type,packet,index,value,pc,address,opcode,note\n" +
+                                   std::string(expectedPayload) + ",,error,,,,,,," + compactAbortMessage + "\n");
       }
       expectNotContains(csv, ",pcsample,");
       EXPECT_FALSE(std::filesystem::exists(directory / "Incomplete.TB.ctf"));

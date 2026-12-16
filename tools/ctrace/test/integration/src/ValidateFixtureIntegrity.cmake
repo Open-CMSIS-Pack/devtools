@@ -31,7 +31,7 @@ endfunction()
 set(fixture_entries
   "Arm-reset/Arm.SWO.raw|8c7ba2b90e42188517c7b793e8b7dd4030fa5455b7a38a2de15d8ca2b47995c9|131071"
   "Arm-reset/Arm.ctrace-run.yml|56ad6c463f4388338305218474bfee3a69201bf1b94a0391ba8ccc06d79889fb|691"
-  "Blinky+Arm/Blinky+Arm.SWO.csv|2995f6406ba0c7b6ab27a32a86dc6b1f4bff8d39b66744575c47b7893cef5a06|21168"
+  "Blinky+Arm/Blinky+Arm.SWO.csv|df824ed83fe1e7592cd131e189361fa4ec7d14bb9c6b48194bbbd80f240937ae|22244"
   "Blinky+Arm/Blinky+Arm.SWO.raw|f2de14241242697fa0948f1878850cce81575c404233c5c135aa68fc582dc72c|12288"
   "Blinky+Arm/Blinky+Arm.TB.raw|b0fccabe1a326ffe9fadf12d5c3a205d87628985e5e75a99da23c97d7f33d13b|4096"
   "Blinky+Arm/Blinky+Arm.ctrace-run.yml|f15a4a11c382c66ebc371dd8cd826187daed1995ff41a7430247e065d0790bb2|1149"
@@ -42,6 +42,8 @@ set(fixture_entries
   "TB-Trace/Blinky+Arm.ctrace-run.yml|74d7177f2d62a36a6079c2576506c3754ce961d1b860fe1f6c675f04a8464111|3009"
   "TB-Trace/regenerate_tb_trace.py|8ce6ca54cedc216c04a03587b8388003a8ab0563e6c79c39ebf436d9bfcd0050|10687"
   "TB-Trace/split_tb_trace.py|0ce65b99a2c51b2978cf0b790c653f5172715a1fa86521da8088fbd851ef9347|5361"
+  "etm-conditions/StartStop.ctrace-run.yml|6694b749051a3b1017062e304eef65d661fbaf787c96c63fb6125dca1ff3be26|1729"
+  "etm-conditions/TraceHalt.ctrace-run.yml|dc3e3869edb05173c6e6da1539dd87489f3b71150afa2f95b2c4c3140d80f15d|1811"
   "formatted-synthetic/Synthetic.ctrace-run.yml|7a4980237b850f471e80b5a30ff7076095514ce6f94e7171b4506d8e6d305047|2029"
   "trace-event/trace-event.ctrace-run.yml|a7b924d89854ac85e2751d1297ec78783fa12cb3fa54f5638691dd48d546a34e|89"
   "trace-event/trace-event.raw|97807dad2f69b1274df8960d3459426d1da4a6892d05e7623f3e16f06c5d85c8|19999"

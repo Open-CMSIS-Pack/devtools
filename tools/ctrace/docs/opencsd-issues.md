@@ -5,14 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 
 # Known OpenCSD issues
 
-Each correction below states its validation scope. The
-[instruction-trace qualification status](instruction-trace-design.md#62-production-qualification) records the completed
-macOS Release and Linux aarch64 Debug integration evidence and the still-open platform CI and release gates.
+The [patch specification](opencsd-patches.md) defines the seven changes to OpenCSD 1.9.0.
+The original reproductions below used 1.8.3. Each correction states its validation scope.
+The [instruction-trace qualification status](instruction-trace-design.md#62-production-qualification)
+separates current results from historical integration evidence.
 Shared decoder code does not extend the supported ctrace protocol profiles.
 
 ## Empty ITM unsynchronized-data buffer
 
-The OpenCSD 1.8.3 revision pinned by devtools evaluates
+Upstream OpenCSD 1.9.0 evaluates
 `&m_packet_data[0]` in `TrcPktProcItm::flushUnsyncedBytes()`. The function can
 be called with an empty `std::vector`, for example when the sync search flushes
 an eight-byte unsynchronized block and then flushes again at the input-block
@@ -51,7 +52,7 @@ submodule revision and remove the local patch.
 
 ## Complete Thumb-16 instruction rejected after a short memory read
 
-OpenCSD **1.8.3**, pinned at `59f15320637ce6e510604e7bed550d7ad109d15d`,
+Upstream OpenCSD 1.9.0
 requests four bytes before decoding an instruction and treats a shorter read as
 inaccessible code, even when the returned two bytes form a complete Thumb-16
 instruction. This affects the ETMv3 code follower, the ETMv4 instruction-fetch
@@ -158,8 +159,8 @@ error permits recovery and for reestablishing complete source synchronization.
 
 The patch also corrects two ETMv4 error locations independently of this flag. A commit
 against an already empty P0 stack uses the commit packet index instead of zero.
-Return-stack exhaustion uses the originating atom or exception index instead of
-`OCSD_BAD_TRC_INDEX`. Cancel and mispredict overruns already use the current packet
+Return-stack exhaustion uses the originating atom, source-address or exception index.
+Cancel and mispredict overruns already use the current packet
 index. These locations let the adapter retain the confirmed prefix without inventing
 an earlier failure position or retaining the failing speculative range.
 
@@ -176,16 +177,12 @@ continued DATA processing without the stop flag and both terminal synchronizatio
 source recovery and diagnostic-origin handling are exercised separately by
 [`EtmRecoveryTests.cpp`](../test/unit/src/decode/EtmRecoveryTests.cpp).
 
-### Unqualified ETMv4 default error-reset path
+### ETMv4 default error-reset path
 
-Source review identified a potential lifetime hazard in the default error path:
-`handlePacketErr()` can reset and delete the P0 stack before `commitElements()`
-subsequently inspects `pAtomElem`. This path has not been runtime-qualified here;
-the local patches do not repair it, and no runtime use-after-free reproduction is
-claimed. ctrace's full ETM decoders always enable `OCSD_OPFLG_PKTDEC_HALT_BAD_PKTS`,
-which prevents that internal reset while the native decoder call is active.
-The adapter resets an affected source only after the call returns. That flag and
-reset ordering are therefore part of ctrace's required integration contract.
+In 1.8.3, `handlePacketErr()` could clear the P0 stack before `commitElements()` accessed
+`pAtomElem` again. [Upstream commit 8cdb592][etmv4-atom-guard] guards this access in 1.9.0.
+The local recovery patch preserves that guard. ctrace's full ETM decoders continue to use
+`OCSD_OPFLG_PKTDEC_HALT_BAD_PKTS` and reset the affected source after the native call returns.
 
 ## ETMv3 parser errors forwarded as valid packets
 
@@ -232,7 +229,7 @@ and retain the malformed-packet diagnostic without the spurious configuration er
 
 ## ETMv3 canceling exceptions after packed atoms
 
-OpenCSD **1.8.3**, pinned at `59f15320637ce6e510604e7bed550d7ad109d15d`,
+Upstream OpenCSD 1.9.0
 can emit the final instruction of a P-header even when the following exception
 cancels it. A synthetic Cortex-M4 instruction-only trace reproduced the defect
 with a freshly built host adapter on 2026-11-06:
@@ -290,7 +287,7 @@ isolation, and incomplete packets that must not confirm the preceding pending re
 
 ## ETMv3 IRQ8 structured packet field
 
-In the same OpenCSD 1.8.3 pin, an M-profile exception with raw code `0x18`
+In upstream OpenCSD 1.9.0, an M-profile exception with raw code `0x18`
 sets `exception.bits.cm_irq_n` to **24**, although the correct IRQ number is 8.
 The [parser conversion][etmv3-irq] subtracts `0x10` only when the raw value is
 strictly greater than `0x18`. IRQ7 and IRQ9 controls produce their correct values.
@@ -395,15 +392,16 @@ transmitted address only with its protocol role and unknown exception-address
 semantics. This is an interface-validity limitation identified from the specification
 and decoder source, not a reproduced wrong-PC claim.
 
-[etmv3-pending]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/include/common/ocsd_gen_elem_list.h#L124-L140
-[etmv3-retain]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L645-L651
-[etmv3-cancel]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L486-L490
-[etmv3-exception]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L529-L534
+[etmv3-pending]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/include/common/ocsd_gen_elem_list.h#L124-L140
+[etmv3-retain]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L645-L651
+[etmv3-cancel]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L486-L490
+[etmv3-exception]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_decode_etmv3.cpp#L529-L534
 [etmv3-spec]: https://documentation-service.arm.com/static/5f90158b4966cd7c95fd5b5e
 
-[etmv3-irq]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp#L989-L1013
-[etmv3-irq-text]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_elem_etmv3.cpp#L669-L674
-[etmv3-eot]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp#L129-L139
+[etmv3-irq]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp#L989-L1013
+[etmv3-irq-text]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_elem_etmv3.cpp#L669-L674
+[etmv3-eot]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv3/trc_pkt_proc_etmv3_impl.cpp#L129-L139
 
-[etmv4-exception]: https://github.com/Linaro/OpenCSD/blob/59f15320637ce6e510604e7bed550d7ad109d15d/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp#L1690-L1704
+[etmv4-exception]: https://github.com/Linaro/OpenCSD/blob/v1.9.0/decoder/source/etmv4/trc_pkt_decode_etmv4i.cpp#L1792-L1805
+[etmv4-atom-guard]: https://github.com/Linaro/OpenCSD/commit/8cdb592ea9b5aee50d9504ec69a35308b921e223
 [etmv4-spec]: https://documentation-service.arm.com/static/60017fbb3f22832ff1d6872b

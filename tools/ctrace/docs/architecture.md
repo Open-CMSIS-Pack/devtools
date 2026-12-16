@@ -20,7 +20,7 @@ event selections `itm`, `dwt`, `event`, `pmu`, `exception`, `pcsample`, `global_
 Backend-specific representations are documented in the [CTF profile](ctf-format.md), not in the decoder contract.
 PC sampling accepts a four-byte PC or the one-byte status markers `0x00` (`CPU Sleeping`) and Armv8-M `0xff`
 (`Trace prohibited`). Status markers preserve route, timestamp, and sample quality without a PC address.
-ETM adds the `etmv3` and `etmv4` selectors, image-backed instruction CSV and image-free packet CSV.
+ETM adds `etmv3`, `etmv4` and `trigger` selectors and contributes to `global_ts`, `overflow` and `error`.
 The [instruction-trace specification](instruction-trace-design.md) records its configuration, execution classification,
 completion contract and qualification status. ETM CTF, PTM and ETE are outside the supported ctrace profile.
 
@@ -114,9 +114,11 @@ One `DecodePipeline` is created for each raw file. It owns the OpenCSD adapter a
 protocol, formatter, timestamp, and DWT state survive arbitrary file-read boundaries. `RawFileReader` owns a single
 64 KiB buffer; each `RawByteView` borrows that buffer only for the synchronous `DecodePipeline::push` call. Calling
 `DecodePipeline::finish` flushes both the OpenCSD and Cortex-M layers before the pipeline is destroyed.
-For configured ETM sources, `FileDecodeJob` also owns an `EtmTraceDecoder` beside that pipeline. It prepares the
-processor-local code providers first and installs ETM decoders through the same formatted session. After normal
-completion or an abort, it replays confirmed ETM output before finalizing consumers and the global abort marker.
+`FileDecodeJob` selects the ETM decoder per route before loading images. Only PC reconstruction loads
+a processor-local image. Event-only sources and timestamp-only or trigger-only selections use packet processing.
+Excluded ETM IDs are disabled in the deformatter. Unknown IDs and framing errors remain visible.
+Validation without output checks all configured sources. After normal completion or an abort, `EtmTraceDecoder`
+replays confirmed records before consumer completion and the global abort marker.
 
 Both input formats use the same `OpenCSD DecodeTree` ownership boundary. `SINGLE` connects one synthetic, no-ATB-ID
 route to one ITM decoder. `FRAME_FORMATTED` owns the frame deformatter and the ITM or ETM decoder selected by each
@@ -164,7 +166,10 @@ completion replays the confirmed stores without asking OpenCSD to synthesize an 
 complete packets independently of reconstruction confirmation.
 
 During replay, `EtmInstructionDecoder` validates a whole range against its image before emitting any PC from it,
-then expands instructions incrementally and classifies execution using Thumb/IT state and protocol evidence.
+then classifies execution using Thumb/IT state and protocol evidence. Ranges of up to 16 instructions reuse
+validated opcodes. Longer ranges reread the immutable image incrementally. The packet monitor supplies
+selectors, trigger requests and complete global timestamps. The generic decoder provides confirmed instruction
+ranges and local cycle deltas. Each timestamp and event is emitted once across the two callback paths.
 Replay groups generic rows and fallback packets by their source-local decoder origin, avoiding duplicated
 packet rows when several ranges share one packet. The default 256 KiB limit applies to each record store;
 spooling and streaming expansion keep memory bounded independently of capture length. Deterministic replay
@@ -220,7 +225,7 @@ ETM source-local recovery reuses the formatted pump's consumed-byte accounting, 
 The session delegates error qualification to `EtmTraceDecoder`, which considers the supported profile, configuration,
 packet status and EOT phase. It retains other sources and the affected source's confirmed prefix, then resets that
 source's parser/full decoder and classifier state. ETM owns its synchronization and recovery interval; the ITM
-collector must not wait for an ITM sync on an ETM route. A recovery boundary enters replay as `no_sync`, so Thumb/IT
+collector must not wait for an ITM sync on an ETM route. A recovery boundary enters replay as `NO_SYNC`, so Thumb/IT
 state cannot cross the loss. Reconstruction resumes only after complete source synchronization: usable I-Sync for M4,
 or TRACE_INFO plus usable address/context for M7, following A-Sync. The original Error impact remains even after
 resumption. The precise supported error families are listed in the
@@ -338,7 +343,7 @@ output modules consume these normalized values instead of navigating YAML nodes 
 | Module | Responsibility |
 | --- | --- |
 | `src/decode` | Raw-byte decoder interface, OpenCSD integration, packet recovery, timestamps, and Cortex-M semantics |
-| `src/image` | Checked code-image import, optional whole-file CRC32 and processor-local immutable byte ranges |
+| `src/image` | ELF and Intel HEX import with immutable code regions per processor |
 | `src/model` | Backend-independent event types, quality information, and event selection |
 
 OpenCSD is isolated behind adapter classes in `src/decode`. OpenCSD-specific elements do not escape into the output
@@ -375,8 +380,9 @@ Each input writes separate `<set>.<channel>.csv` and `<set>.<channel>.ctf` artif
 path, including single-input runs; existing `<set>.ctf` bundles and old per-channel XML files are not migrated or
 removed. The [CTF profile](ctf-format.md#files-and-common-structure)
 records this intentional difference from the published bundle path.
-Inputs with configured ETM sources instead use `<set>.<channel>.<etm-mode>.csv` and a fixed mode-specific schema,
-chosen before type/stream selection. Mixed ITM/ETM rows share this schema; inputs without ETM keep the legacy CSV.
+All input types and both ETM modes use the same [ten-column CSV](instruction-trace-design.md#csv-format).
+The decoder maps protocol packets and splits numbered events in PC mode. The CSV backend keeps packet bytes
+and decoder metadata internal. ETM notes report diagnostics and identify the source of streamless trigger requests.
 
 CSV writes one combined file per input in sink callback order. `CtfBundleOutput` owns a bundle-local metadata model and
 lazily creates a stream writer for each formatted route that emits selected events. Representation changes stay in
@@ -487,15 +493,13 @@ the decode adapters, and GoogleTest is used only by test targets. Babeltrace and
 consumers, not linked runtime dependencies. Exact revisions, licenses, and build configuration for the packaged
 dependencies are documented in the [third-party notices](THIRD_PARTY_NOTICES.md).
 
-The ITM adapter currently uses OpenCSD `common/` and `interfaces/` headers because the public OpenCSD 1.8.3 boundary
-does not provide equivalent access: its installed headers omit the ITM configuration and packet types required by the
-decoder callbacks, and its C API exposes only the last structured error rather than all errors from one data-path
-operation. Moving the adapter to the public API therefore also requires resolving these two gaps.
+OpenCSD 1.9.0 installs the ITM configuration and packet types in `opencsd/itm/trc_pkt_types_itm.h`.
+The ITM adapter still uses `common/` and `interfaces/` headers to collect every structured error from each
+data-path operation. The public C API exposes only the last structured error through `ocsd_get_last_err()`.
 
-The local ITM, Thumb-fetch, ETMv3 state, error-propagation, ETM recovery, packet-validation and range-limit patches
-and remaining interface limitations
-are recorded in the [OpenCSD issue notes](opencsd-issues.md). Dependency tests of shared PTM/ETE paths do not extend
-ctrace's supported profile.
+The [OpenCSD patch specification](opencsd-patches.md) defines the local decoder changes.
+The [issue notes](opencsd-issues.md) document reproductions and remaining interface limitations.
+Dependency tests of shared PTM/ETE paths do not extend ctrace's supported profile.
 
 ## Extension points
 

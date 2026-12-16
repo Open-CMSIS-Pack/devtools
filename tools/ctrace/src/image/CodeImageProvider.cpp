@@ -395,7 +395,7 @@ std::vector<std::uint8_t> CodeImageProvider::readFile(const std::filesystem::pat
   if (!stream || stream.gcount() != static_cast<std::streamsize>(bytes.size())) {
     throw std::runtime_error(formatMessage(MessageId::CodeImageRead, MessageStyle::Detailed, {path.string()}));
   }
-  // Check through the same handle: parsing and verification always use exactly this snapshot.
+  // Detect file growth through the same handle used for the size check and read.
   char extra = 0;
   if (stream.get(extra) || !stream.eof()) {
     throw std::runtime_error(formatMessage(MessageId::CodeImageSizeChanged, MessageStyle::Detailed, {path.string()}));
@@ -431,13 +431,9 @@ std::vector<CodeImageProvider::Region> CodeImageProvider::mergeRegions(std::vect
   return merged;
 }
 
-void CodeImageProvider::load(const std::filesystem::path& path, CodeImageFormat format,
-                             std::optional<std::uint32_t> expectedCrc32)
+void CodeImageProvider::load(const std::filesystem::path& path, CodeImageFormat format)
 {
   const auto bytes = readFile(path);
-  if (expectedCrc32.has_value() && crc32(bytes) != *expectedCrc32) {
-    throw std::runtime_error(formatMessage(MessageId::CodeImageCrcMismatch, MessageStyle::Detailed, {path.string()}));
-  }
   auto additions = Reader(path, bytes).read(format);
   auto candidates = m_regions;
   candidates.insert(candidates.end(), std::make_move_iterator(additions.begin()), std::make_move_iterator(additions.end()));
@@ -476,16 +472,4 @@ bool CodeImageProvider::empty() const noexcept
 const std::vector<CodeImageProvider::Region>& CodeImageProvider::regions() const noexcept
 {
   return m_regions;
-}
-
-std::uint32_t CodeImageProvider::crc32(const std::vector<std::uint8_t>& bytes) noexcept
-{
-  std::uint32_t crc = 0xffffffffU;
-  for (const auto byte : bytes) {
-    crc ^= byte;
-    for (unsigned bit = 0U; bit < 8U; ++bit) {
-      crc = (crc >> 1U) ^ ((crc & 1U) != 0U ? 0xedb88320U : 0U);
-    }
-  }
-  return crc ^ 0xffffffffU;
 }

@@ -1106,7 +1106,7 @@ TEST(CtraceUnitTests, testCtfEncoderRejectsSelectedEtmBeforeChangingStreamState)
   for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
     EtmTraceEvent instruction;
     instruction.core = core;
-    instruction.packet = "INSTRUCTION";
+    instruction.pc = 0x1000U;
     auto event = atCycle(TraceEvent{instruction}, 1000000U);
     EXPECT_TRUE(throwsWithMessage([&] { encoder.writeEvent(event); },
                                   "CTF output does not support selected ETM sources"));
@@ -1130,7 +1130,7 @@ TEST(CtraceUnitTests, testCtfEncoderSkipsOnlyExplicitExcludedEtmIdentitiesAndDia
   startEncoder(encoder, temporaryPath.path());
   EtmTraceEvent instruction;
   instruction.core = EtmCore::CortexM7;
-  instruction.packet = "INSTRUCTION";
+  instruction.pc = 0x1000U;
   auto etm = onRoute(atCycle(TraceEvent{instruction}, 1000000U), etmRoute);
   etm.quality = TraceQuality{true, false, 99U};
   EXPECT_NO_THROW(encoder.writeEvent(etm));
@@ -1184,7 +1184,7 @@ TEST(CtraceUnitTests, testCtfEncoderUnselectedEtmDoesNotActivateOrChangeAnItmStr
       for (const auto core : {EtmCore::CortexM4, EtmCore::CortexM7}) {
         EtmTraceEvent instruction;
         instruction.core = core;
-        instruction.packet = "INSTRUCTION";
+        instruction.pc = 0x1000U;
         auto event = onRoute(atCycle(TraceEvent{instruction}, 1000000U), route);
         event.quality = TraceQuality{true, true, 99U};
         EXPECT_NO_THROW(encoder.writeEvent(event));

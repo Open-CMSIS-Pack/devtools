@@ -17,12 +17,17 @@
 /** @brief Copies callback-owned ETM payloads into records with explicit field validity. */
 class EtmRecordMapper {
 public:
+  struct TimestampState {
+    unsigned width = 64U;
+    bool complete = false;
+  };
   static EtmTraceEvent packet(EtmCore core, const ocsd_etmv3_pkt& packet,
-                              std::uint32_t size, const std::uint8_t* bytes);
+                              std::uint32_t size, const std::uint8_t* bytes, TimestampState* state = nullptr);
   static EtmTraceEvent packet(EtmCore core, const ocsd_etmv4_i_pkt& packet,
-                              std::uint32_t size, const std::uint8_t* bytes);
+                              std::uint32_t size, const std::uint8_t* bytes, TimestampState* state = nullptr);
   static EtmTraceEvent element(EtmCore core, const ocsd_generic_trace_elem& element);
 
+  static bool isNotSync(const EtmTraceEvent& event);
   static bool isStatus(const EtmTraceEvent& event);
   static bool isError(const EtmTraceEvent& event);
   /** @brief Recognizes usable packet synchronization; A-Sync alone only aligns bytes. */
@@ -30,6 +35,8 @@ public:
   static bool cancels(const EtmTraceEvent& event);
 
 private:
+  static void timestamp(EtmTraceEvent& event, TimestampState* state, unsigned bits,
+                        std::uint64_t value, const char* key);
   static const char* name(ocsd_etmv3_pkt_type type);
   static const char* name(ocsd_etmv4_i_pkt_type type);
   static const char* reason(unsync_info_t reason);

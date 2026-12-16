@@ -62,7 +62,7 @@ TEST(CtraceUnitTests, testDwtPcSampleDistinguishesZeroPcFromProcessorSleep)
   ASSERT_NE(sample, nullptr);
   EXPECT_EQ(sample->pc, 0U) << "DWT PC sleep indication mismatch";
   EXPECT_EQ(sample->kind, PcSampleKind::Sleep) << "DWT PC sleep indication mismatch";
-  EXPECT_EQ(CsvRowMapper::row(packets.front()), "949339100,4,pcsample,,,,,CPU Sleeping");
+  EXPECT_EQ(CsvRowMapper::row(packets.front()), "949339100,4,pcsample,,,,,,,CPU Sleeping");
 
   const auto following = decoder.decode(dwtPayload(2U, 4U, 0U, 21U, 4U, 949339200U));
   ASSERT_EQ(following.size(), 1U);
@@ -70,7 +70,7 @@ TEST(CtraceUnitTests, testDwtPcSampleDistinguishesZeroPcFromProcessorSleep)
   ASSERT_NE(pc, nullptr);
   EXPECT_EQ(pc->kind, PcSampleKind::Pc) << "a four-byte zero is a PC, not a sleep marker";
   EXPECT_EQ(pc->pc, 0U);
-  EXPECT_EQ(CsvRowMapper::row(following.front()), "949339200,4,pcsample,,,0x00000000,,");
+  EXPECT_EQ(CsvRowMapper::row(following.front()), "949339200,4,pcsample,,,,0x00000000,,,");
 }
 
 TEST(CtraceUnitTests, testDwtPcSamplePreservesTraceProhibitedWithoutDataLoss)
@@ -150,7 +150,7 @@ TEST(CtraceUnitTests, testDwtEventCounterPacketIsValidatedAndExposed)
   EXPECT_TRUE(traceEventSelectedForOutput(packet, TraceSelection{}));
   EXPECT_TRUE(traceEventSelectedForOutput(packet, TraceSelection{{"event"}, {}}));
   EXPECT_FALSE(traceEventSelectedForOutput(packet, TraceSelection{{"pmu"}, {}}));
-  EXPECT_EQ(CsvRowMapper::row(packet), "949339100,4,event,0,0x21,,,");
+  EXPECT_EQ(CsvRowMapper::row(packet), "949339100,4,event,,0,0x21,,,,");
 }
 
 TEST(CtraceUnitTests, testDwtPmuPacketIsExposed)
@@ -165,7 +165,7 @@ TEST(CtraceUnitTests, testDwtPmuPacketIsExposed)
   EXPECT_TRUE(traceEventSelectedForOutput(packets.front(), TraceSelection{}));
   EXPECT_TRUE(traceEventSelectedForOutput(packets.front(), TraceSelection{{"pmu"}, {}}));
   EXPECT_FALSE(traceEventSelectedForOutput(packets.front(), TraceSelection{{"event"}, {}}));
-  EXPECT_EQ(CsvRowMapper::row(packets.front()), "949339100,4,pmu,3,0x21,,,");
+  EXPECT_EQ(CsvRowMapper::row(packets.front()), "949339100,4,pmu,,3,0x21,,,,");
 }
 
 TEST(CtraceUnitTests, testDwtPmuPacketRejectsUnsupportedPayloads)
@@ -257,7 +257,7 @@ TEST(CtraceUnitTests, testDwtPacketDecoderRejectsReservedExceptionAction)
       << "DwtPacketDecoder reserved exception action identity mismatch";
   ASSERT_TRUE(packets[0].tcyc.has_value() && *packets[0].tcyc == 1234U)
       << "DwtPacketDecoder reserved exception action timestamp mismatch";
-  ASSERT_TRUE(CsvRowMapper::row(packets[0]) == "1234,3,error,,,,,Invalid exception action")
+  ASSERT_TRUE(CsvRowMapper::row(packets[0]) == "1234,3,error,,,,,,,Invalid exception action")
       << "DwtPacketDecoder reserved exception error CSV mismatch";
 }
 
@@ -348,7 +348,7 @@ TEST(CtraceUnitTests, testDwtPacketDecoderEmitsComparatorOnlyMatch)
   EXPECT_FALSE(packets.front().quality->timestampReliable);
   EXPECT_EQ(packets.front().quality->overflowCount, 7U);
   EXPECT_EQ(traceEventType(packets.front()), TraceEventType::Dwt);
-  EXPECT_EQ(CsvRowMapper::row(packets.front()), "99,3,dwt,2,,,,");
+  EXPECT_EQ(CsvRowMapper::row(packets.front()), "99,3,dwt,,2,,,,,");
 }
 
 TEST(CtraceUnitTests, testDwtPacketDecoderFlushesPendingComparatorBeforeMatch)
@@ -406,9 +406,9 @@ TEST(CtraceUnitTests, testDwtPacketDecoderPreservesRawDataAddressWidths)
     EXPECT_EQ(CsvRowMapper::row(packets.front()), expectedCsv);
   };
 
-  verify(1U, 0x58U, "100,3,dwt,0,,,0x58,");
-  verify(2U, 0x7858U, "100,3,dwt,0,,,0x7858,");
-  verify(4U, 0x20007858U, "100,3,dwt,0,,,0x20007858,");
+  verify(1U, 0x58U, "100,3,dwt,,0,,,0x58,,");
+  verify(2U, 0x7858U, "100,3,dwt,,0,,,0x7858,,");
+  verify(4U, 0x20007858U, "100,3,dwt,,0,,,0x20007858,,");
 }
 
 TEST(CtraceUnitTests, testDwtPacketDecoderPreservesRawPcWidths)
@@ -425,9 +425,9 @@ TEST(CtraceUnitTests, testDwtPacketDecoderPreservesRawPcWidths)
     EXPECT_EQ(CsvRowMapper::row(packets.front()), expectedCsv);
   };
 
-  verify(1U, 0x58U, "100,3,dwt,0,,0x58,,");
-  verify(2U, 0x7858U, "100,3,dwt,0,,0x7858,,");
-  verify(4U, 0x08007858U, "100,3,dwt,0,,0x08007858,,");
+  verify(1U, 0x58U, "100,3,dwt,,0,,0x58,,,");
+  verify(2U, 0x7858U, "100,3,dwt,,0,,0x7858,,,");
+  verify(4U, 0x08007858U, "100,3,dwt,,0,,0x08007858,,,");
 }
 
 TEST(CtraceUnitTests, testDwtPacketDecoderMapsAllExceptionActions)

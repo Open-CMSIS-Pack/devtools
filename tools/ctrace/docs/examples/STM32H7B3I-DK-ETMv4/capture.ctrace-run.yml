@@ -1,7 +1,8 @@
 # Replay metadata for the archived STM32H7B3I-DK ETMv4 capture.
 # Keep the matching capture.TB.raw and InstructionTrace.axf beside this file.
 ctrace-run:
-  trace-format: formatted
+  ctrace-setup:
+    - instructions:
   ctrace-disable:
   ctrace-caps:
     - core: CM7

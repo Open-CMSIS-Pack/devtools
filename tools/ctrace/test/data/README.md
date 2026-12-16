@@ -63,6 +63,20 @@ test generates its 128-byte raw input; only the YAML and documentation are
 checked in. The local README records the exact routes, packet sequence,
 generated raw hash, and test matrix.
 
+## ETM conditions
+
+[StartStop](etm-conditions/StartStop.ctrace-run.yml) configures ETMv3 stream `0x22` on CM4.
+The file decode test generates two Thumb NOPs in `image.hex` and a matching formatted TB input.
+It decodes the same bytes with and without a separate ITM stream. The DWT conditions supply
+comparator numbers and register writes without adding ITM sources.
+
+[TraceHalt](etm-conditions/TraceHalt.ctrace-run.yml) exercises Trace Halt without continuous
+instruction trace. The reader test uses CM7 decoder metadata to check the ETMv4 selectors,
+the separate Armv8-M DWT match stream and the streamless sink trigger. It also checks the
+same condition without a DWT stream. This synthetic input is for metadata tests only.
+
+The [hardware replay examples](../../docs/examples/README.md) use the original M4 and M7 capture settings.
+
 ## Generated multi-channel inputs
 
 `writeMultipleChannelFixture` in

@@ -37,6 +37,8 @@ struct EtmDecodeSource {
   std::optional<std::string> processorName;
   EtmDecoderConfig decoder;
   std::shared_ptr<const CodeImageProvider> image;
+  bool eventOnly = false;
+  std::vector<std::string> haltRefs{};
 };
 
 /** @brief Collects and confirms ETM callbacks in a shared formatted DecodeTree. */
@@ -83,6 +85,8 @@ private:
   static std::uint32_t readMemory(const void* context, ocsd_vaddr_t address, ocsd_mem_space_acc_t space,
                                   std::uint8_t channel, std::uint32_t size, std::uint8_t* bytes);
   void replay(Source& source);
+  void emitCycles(Source& source, std::uint64_t origin, std::uint32_t delta);
+  void emitPacket(Source& source, std::uint64_t origin, EtmTraceEvent packet, bool fallback);
   void emit(Source& source, std::uint64_t origin, EtmTraceEvent record);
   void report(Source& source, DiagnosticSink::Severity severity, std::string message);
   void issue(Source& source, std::uint64_t origin, TraceMessage message);

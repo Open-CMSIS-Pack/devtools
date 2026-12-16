@@ -32,6 +32,7 @@ enum class TraceEventType : std::size_t {
   Error,
   Etmv3,
   Etmv4,
+  Trigger,
   Count,
 };
 
@@ -47,6 +48,7 @@ inline constexpr std::array<std::string_view, static_cast<std::size_t>(TraceEven
     "error",
     "etmv3",
     "etmv4",
+    "trigger",
 }};
 
 /** @brief Returns the stable command-line name of an event type. */

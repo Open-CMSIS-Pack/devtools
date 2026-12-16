@@ -133,8 +133,8 @@ TEST(CtraceUnitTests, testTraceOutputLifecycleCompletesIndependentOutputs)
   ASSERT_TRUE(diagnostics.failureCount() == 2U) << "output lifecycle should report start and finalization failures";
 
   const auto contents = readTestTextFile(path);
-  ASSERT_TRUE(contents.find("cycles,stream,type,index,value,pc,address,note\n") == 0U &&
-              contents.find(",,itm,1,0x41,,,\n") != std::string::npos)
+  ASSERT_TRUE(contents.find("cycles,stream,type,packet,index,value,pc,address,opcode,note\n") == 0U &&
+              contents.find(",,itm,,1,0x41,,,,\n") != std::string::npos)
       << "output lifecycle should complete successful outputs despite another output failure";
 }
 
@@ -176,9 +176,9 @@ TEST(CtraceUnitTests, testTraceOutputLifecycleCompletesCsvAfterLaterCtfStreamFai
   EXPECT_TRUE(diagnostics.containsContext("phase", "write"));
   const auto lines = readTestLines(csvPath);
   ASSERT_EQ(lines.size(), 4U);
-  EXPECT_EQ(lines[1], ",1,itm,1,0x41,,,");
-  EXPECT_EQ(lines[2], ",111,itm,2,0x42,,,");
-  EXPECT_EQ(lines[3], ",1,itm,3,0x43,,,");
+  EXPECT_EQ(lines[1], ",1,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",111,itm,,2,0x42,,,,");
+  EXPECT_EQ(lines[3], ",1,itm,,3,0x43,,,,");
 }
 
 TEST(CtraceUnitTests, testTraceOutputLifecycleCompletesCtfAfterRealCsvStartFailure)
@@ -265,7 +265,7 @@ TEST(CtraceUnitTests, testTraceOutputLifecycleIsolatesByteSkipWriteFailures)
   ASSERT_EQ(lines.size(), 4U);
   EXPECT_NE(lines[1].find("1 bytes skipped: no source ID"), std::string::npos);
   EXPECT_NE(lines[2].find("2 bytes skipped: no source ID"), std::string::npos);
-  EXPECT_EQ(lines[3], ",,itm,1,0x41,,,");
+  EXPECT_EQ(lines[3], ",,itm,,1,0x41,,,,");
 }
 
 TEST(CtraceUnitTests, testTraceOutputLifecycleIsolatesRawTailWriteFailures)
@@ -292,8 +292,8 @@ TEST(CtraceUnitTests, testTraceOutputLifecycleIsolatesRawTailWriteFailures)
   EXPECT_TRUE(diagnostics.containsMessage("intentional raw-tail write failure"));
   const auto lines = readTestLines(temporaryPath.path());
   ASSERT_EQ(lines.size(), 3U);
-  EXPECT_EQ(lines[1], ",,itm,1,0x41,,,");
-  EXPECT_EQ(lines[2], ",,error,,,,,Incomplete formatter frame at end of file; discarded bytes: 2");
+  EXPECT_EQ(lines[1], ",,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",,error,,,,,,,Incomplete formatter frame at end of file; discarded bytes: 2");
 }
 
 TEST(CtraceUnitTests, testTraceOutputLifecycleKeepsCtfPrefixWhenOnlyFinalFrameIsIncomplete)
@@ -386,6 +386,6 @@ TEST(CtraceUnitTests, testTraceOutputLifecycleRetainsCsvDespiteFatalCleanupFailu
   EXPECT_TRUE(diagnostics.containsMessage("intentional abort cleanup failure"));
   const auto lines = readTestLines(outputPath.path());
   ASSERT_EQ(lines.size(), 3U);
-  EXPECT_EQ(lines[1], ",,itm,1,0x41,,,");
-  EXPECT_EQ(lines[2], ",,error,,,,,Decode aborted; trace incomplete");
+  EXPECT_EQ(lines[1], ",,itm,,1,0x41,,,,");
+  EXPECT_EQ(lines[2], ",,error,,,,,,,Decode aborted; trace incomplete");
 }

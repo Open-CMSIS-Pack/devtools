@@ -144,22 +144,22 @@ public:
     ConsoleCapture console;
     const auto status = CtraceMain({"ctrace", m_root.path().string(), "--csv", "--channel", "TB"});
     return {status, console.output.str(), console.diagnostics.str(),
-            readTestTextFile(m_root.path() / "capture.TB.instructions.csv")};
+            readTestTextFile(m_root.path() / "capture.TB.csv")};
   }
 
   static std::vector<std::string> instructionPcs(const std::string& csv, unsigned id)
   {
     std::istringstream input(csv);
     std::vector<std::string> pcs;
-    const auto marker = "," + std::to_string(id) + ",ETMv4,INSTRUCTION,,";
+    const auto marker = "," + std::to_string(id) + ",etmv4,,,";
     for (std::string line; std::getline(input, line);) {
       const auto row = line.find(marker);
       if (row != std::string::npos) {
-        const auto opcodeEnd = line.find(',', row + marker.size());
-        require(opcodeEnd != std::string::npos, "instruction CSV contains opcode and PC");
-        const auto pcEnd = line.find(',', opcodeEnd + 1U);
+        const auto valueEnd = line.find(',', row + marker.size());
+        require(valueEnd != std::string::npos, "instruction CSV contains execution code and PC");
+        const auto pcEnd = line.find(',', valueEnd + 1U);
         require(pcEnd != std::string::npos, "instruction CSV contains complete PC field");
-        pcs.push_back(line.substr(opcodeEnd + 1U, pcEnd - opcodeEnd - 1U));
+        pcs.push_back(line.substr(valueEnd + 1U, pcEnd - valueEnd - 1U));
       }
     }
     return pcs;

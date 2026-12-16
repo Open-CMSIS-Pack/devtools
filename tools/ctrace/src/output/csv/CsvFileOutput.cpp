@@ -80,19 +80,16 @@ static void createParentDirectory(const std::filesystem::path& path)
   }
 }
 
-CsvFileOutput::CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection,
-                             std::optional<EtmOutputMode> etmMode)
+CsvFileOutput::CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection)
   : CsvFileOutput(std::move(outputFile), std::move(selection), [](const std::filesystem::path& path) {
       return std::make_unique<CsvFileStream>(path);
-    }, etmMode)
+    })
 {
 }
 
-CsvFileOutput::CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection, StreamFactory streamFactory,
-                             std::optional<EtmOutputMode> etmMode)
+CsvFileOutput::CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection, StreamFactory streamFactory)
   : m_outputFile(std::move(outputFile)),
     m_selection(std::move(selection)),
-    m_etmMode(etmMode),
     m_streamFactory(std::move(streamFactory))
 {
   if (!m_streamFactory) {
@@ -129,7 +126,7 @@ void CsvFileOutput::startOutput()
     throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::CsvOpen, m_outputFile.string()));
   }
 
-  m_stream->output() << CsvRowMapper::header(m_etmMode) << "\n";
+  m_stream->output() << CsvRowMapper::header() << "\n";
   if (!m_stream->output()) {
     throw std::runtime_error(pathDiagnosticMessage(PathDiagnosticCode::CsvWrite, m_outputFile.string()));
   }
@@ -149,7 +146,7 @@ void CsvFileOutput::stopOutput()
 
 void CsvFileOutput::stopAfterDecodeAbortOutput(const TraceDecodeAbort& failure)
 {
-  m_stream->output() << CsvRowMapper::decodeAbortRow(failure, m_etmMode) << "\n";
+  m_stream->output() << CsvRowMapper::decodeAbortRow(failure) << "\n";
   stopOutput();
 }
 
@@ -165,15 +162,15 @@ void CsvFileOutput::writeOutput(const TraceEvent& event)
     return;
   }
 
-  m_stream->output() << CsvRowMapper::row(event, m_etmMode) << "\n";
+  m_stream->output() << CsvRowMapper::row(event) << "\n";
 }
 
 void CsvFileOutput::writeByteSkipOutput(const TraceByteSkip& skipped)
 {
-  m_stream->output() << CsvRowMapper::byteSkipRow(skipped, m_etmMode) << "\n";
+  m_stream->output() << CsvRowMapper::byteSkipRow(skipped) << "\n";
 }
 
 void CsvFileOutput::writeRawTailOutput(const TraceRawTail& tail)
 {
-  m_stream->output() << CsvRowMapper::rawTailRow(tail, m_etmMode) << "\n";
+  m_stream->output() << CsvRowMapper::rawTailRow(tail) << "\n";
 }

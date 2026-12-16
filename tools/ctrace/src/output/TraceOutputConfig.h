@@ -9,13 +9,11 @@
 #define CTRACE_SRC_OUTPUT_TRACEOUTPUTCONFIG_H
 
 #include "ctf/CtfMetadataModel.h"
-#include "EtmTraceEvent.h"
 #include "TraceRoute.h"
 #include "TraceSelection.h"
 
 #include <cstdint>
 #include <filesystem>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -25,14 +23,12 @@ struct TraceOutputRequest {
   bool csv = false;
   bool ctf = false;
   TraceSelection selection;
-  EtmOutputMode etmOutput = EtmOutputMode::Instructions;
 };
 
 /** @brief Configures one CSV output artifact. */
 struct CsvOutputConfig {
   std::filesystem::path outputPath;
   TraceSelection selection;
-  std::optional<EtmOutputMode> etmMode;
 };
 
 /** @brief Configures one independently decoded CTF bundle. */

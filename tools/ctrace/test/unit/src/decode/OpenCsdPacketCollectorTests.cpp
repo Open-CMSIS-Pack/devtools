@@ -104,7 +104,7 @@ TEST(CtraceUnitTests, testOpenCsdPacketCollectorUsesReconstructedGlobalTimestamp
       << "raw GTS fragments must not be published as independent global timestamps";
 
   TraceEvent packet{GlobalTimestampTraceEvent{element.timestampValue, false}};
-  ASSERT_TRUE(CsvRowMapper::row(packet) == std::to_string(element.timestampValue) + ",,global_ts,,,,,")
+  ASSERT_TRUE(CsvRowMapper::row(packet) == std::to_string(element.timestampValue) + ",,global_ts,,,,,,,")
       << "CSV must preserve all 64 global timestamp bits in the cycles column";
 }
 

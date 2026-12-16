@@ -174,7 +174,6 @@ static TraceOutputRequest outputRequest(const CliOptions& options)
       options.outputFormat == OutputFormat::Csv || options.outputFormat == OutputFormat::All,
       options.outputFormat == OutputFormat::Ctf || options.outputFormat == OutputFormat::All,
       options.selection,
-      options.etmOutput,
   };
 }
 
@@ -194,8 +193,7 @@ static ConfiguredOutputs createConfiguredOutputs(const TraceOutputPlan& outputPl
     outputs.backends.push_back(std::move(ctf));
   }
   if (outputPlan.csv.has_value()) {
-    outputs.backends.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection,
-                                                              outputPlan.csv->etmMode));
+    outputs.backends.push_back(std::make_unique<CsvFileOutput>(outputPlan.csv->outputPath, outputPlan.csv->selection));
   }
   return outputs;
 }
@@ -319,57 +317,54 @@ FileDecodeJob::FileDecodeJob(CliOptions options, TraceRunInputDescriptor input, 
 {
 }
 
-std::vector<EtmDecodeSource> FileDecodeJob::prepareEtmSources() const
+std::vector<EtmDecodeSource> FileDecodeJob::prepareEtmSources(std::vector<std::uint8_t>& excluded) const
 {
   const auto& metadata = m_input.metadata();
-  const auto directory = std::filesystem::path(metadata.configPath()).parent_path();
-  std::map<std::optional<std::string>, std::vector<const TraceCodeImage*>> selected;
-  for (const auto& route : metadata.routes()) {
-    if (!route.etmDecoder.has_value()) {
-      continue;
-    }
-    if (selected.find(route.processorName) != selected.end()) {
-      continue;
-    }
-    auto& files = selected[route.processorName];
-    for (const auto& image : metadata.images()) {
-      if (image.processorName == route.processorName) {
-        files.push_back(&image);
-      }
-    }
-  }
-  std::map<std::optional<std::string>, std::shared_ptr<const CodeImageProvider>> images;
-  if (m_options.etmOutput == EtmOutputMode::Instructions) {
-    std::size_t fileCount = 0U;
-    for (const auto& entry : selected) {
-      fileCount += entry.second.size();
-    }
-    if (m_options.crc.has_value() && fileCount != 1U) {
-      throw std::runtime_error(formatMessage(MessageId::EtmCrcSingleImage));
-    }
-    for (const auto& entry : selected) {
-      if (entry.second.empty()) {
-        continue;
-      }
-      auto image = std::make_shared<CodeImageProvider>();
-      for (const auto* file : entry.second) {
-        const auto format = file->type == "elf" ? CodeImageFormat::Elf : CodeImageFormat::IntelHex;
-        image->load(directory / file->file, format, m_options.crc);
-      }
-      images.emplace(entry.first, std::move(image));
-    }
-  }
+  const auto& selection = m_options.selection;
+  const bool validate = m_options.outputFormat == OutputFormat::None;
+  const bool csv = m_options.outputFormat == OutputFormat::Csv || m_options.outputFormat == OutputFormat::All;
   std::vector<EtmDecodeSource> sources;
   for (const auto& route : metadata.routes()) {
-    if (!route.etmDecoder.has_value()) {
+    if (!route.etmDecoder) {
       continue;
     }
-    std::shared_ptr<const CodeImageProvider> image;
-    const auto found = images.find(route.processorName);
-    if (found != images.end()) {
-      image = found->second;
+    EtmDecodeSource source{route.identity, route.processorName, *route.etmDecoder, nullptr};
+    source.eventOnly = route.eventOnly;
+    const bool m4 = source.decoder.core == EtmCore::CortexM4;
+    const auto type = m4 ? "etmv3" : "etmv4";
+    const auto refs = metadata.matchingReferences(type, route.identity.traceBusId, m4 ? "TRIGGER" : "I_EVENT",
+                                                  m4 ? std::nullopt : std::optional<std::uint32_t>{0U});
+    for (const auto& ref : refs) {
+      if (TraceRunSchema::condition(ref) == TraceRunSchema::Condition::Halt) {
+        source.haltRefs.push_back(ref);
+      }
     }
-    sources.push_back({route.identity, route.processorName, *route.etmDecoder, std::move(image)});
+    const bool selected = csv && selection.includesRoute(route.identity);
+    const bool decode = validate || (selected && (selection.includesType(type) ||
+        selection.includesType("error") || selection.includesType("overflow")));
+    const bool trigger = selection.streams.empty() && selection.includesType("trigger") && !source.haltRefs.empty();
+    if (!decode && !(selected && (trigger || selection.includesType("global_ts")))) {
+      excluded.push_back(*route.identity.traceBusId);
+      continue;
+    }
+    if (decode && !source.eventOnly && m_options.etmOutput == EtmOutputMode::Instructions) {
+      // The route builder guarantees at most one ETM stream per processor.
+      auto image = std::make_shared<CodeImageProvider>();
+      bool listed = false;
+      for (const auto& entry : metadata.images()) {
+        if (entry.processorName == route.processorName) {
+          const auto format = entry.type == "elf" ? CodeImageFormat::Elf : CodeImageFormat::IntelHex;
+          image->load(std::filesystem::path(metadata.configPath()).parent_path() / entry.file, format);
+          listed = true;
+        }
+      }
+      if (!listed) {
+        throw std::runtime_error(formatMessage(MessageId::EtmNoImage, MessageStyle::Detailed,
+                                               {std::to_string(*route.identity.traceBusId)}));
+      }
+      source.image = std::move(image);
+    }
+    sources.push_back(std::move(source));
   }
   return sources;
 }
@@ -384,7 +379,8 @@ std::optional<CtfMetadataModel> FileDecodeJob::run()
   if (outputPlan.hasRequestedOutputs() && !outputPlan.hasEnabledOutputs()) {
     return std::nullopt;
   }
-  auto etmSources = prepareEtmSources();
+  std::vector<std::uint8_t> excluded;
+  auto etmSources = prepareEtmSources(excluded);
   reportRawInput(m_input, diagnostics);
   reportTraceRunMeta(ctraceRunMeta, diagnostics);
   auto outputs = createConfiguredOutputs(outputPlan, diagnostics);
@@ -405,18 +401,19 @@ std::optional<CtfMetadataModel> FileDecodeJob::run()
   }
   try {
     auto sessionFactory = m_sessionFactory;
-    if (etm && !sessionFactory) {
+    if ((etm || !excluded.empty()) && !sessionFactory) {
       std::vector<TraceRouteIdentity> identities;
       for (const auto& route : routes) {
         identities.push_back(route.identity);
       }
-      sessionFactory = [identities = std::move(identities), &etm, &consumers, &diagnostics]
+      sessionFactory = [identities = std::move(identities), excluded = std::move(excluded),
+                        &etm, &consumers, &diagnostics]
           (OpenCsdPacketCollector& collector, OpenCsdErrorController& errors) {
         return std::make_unique<OpenCsdFormattedItmSession>(identities, collector, errors, collector,
             [&diagnostics](std::uint8_t id, ocsd_trc_index_t) {
               diagnostics.report({DiagnosticSink::Severity::Warning,
                   formatMessage(MessageId::SkippingUnsupportedTraceSource), {{"stream", std::to_string(id)}}});
-            }, [&consumers](const TraceByteSkip& skipped) { consumers.appendByteSkip(skipped); }, etm.get());
+            }, [&consumers](const TraceByteSkip& skipped) { consumers.appendByteSkip(skipped); }, etm.get(), excluded);
       };
     }
     auto pipeline = createDecodePipeline(routes, inputMode, consumers, sessionFactory, diagnostics);

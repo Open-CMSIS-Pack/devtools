@@ -162,6 +162,7 @@ enum class TraceSetupOperation {
   FrameDeformatter,
   RawFrameAttachPoint,
   AttachRawFrameMonitor,
+  FilterFrameIds,
   DecoderComponent,
   ResolveDecoderInput,
   DecoderInput,

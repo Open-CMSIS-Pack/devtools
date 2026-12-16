@@ -26,16 +26,19 @@ enum class EtmOutputMode {
 struct EtmTraceEvent {
   EtmCore core = EtmCore::CortexM4;
   std::string packet;
+  std::optional<std::uint32_t> index;
+  std::optional<std::uint32_t> timestampCycles;
+  bool trigger = false;
   std::optional<std::uint32_t> exception;
   std::optional<std::uint64_t> value;
   std::optional<std::uint64_t> pc;
   std::optional<std::uint64_t> address;
   // An opcode retains its original two- or four-byte display width.
   std::uint8_t opcodeBytes = 0U;
-  std::string execution;
+  std::optional<std::uint32_t> opcode;
   std::optional<std::uint64_t> packetSize;
   std::vector<std::uint8_t> packetBytes;
-  // Structured fields are escaped only by the output backend.
+  // Decoder metadata stays internal unless needed for a diagnostic or trigger attribution.
   std::vector<std::pair<std::string, std::string>> fields;
 };
 

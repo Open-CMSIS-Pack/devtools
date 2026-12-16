@@ -79,6 +79,37 @@ constexpr bool isEtmType(const std::string_view& type)
   return type == "etmv3" || type == "etmv4";
 }
 
+/** @brief Identifies conditions shared by DWT, ETM and sink references. */
+enum class Condition { None, Start, Stop, Halt };
+
+/** @brief Tests whether a feature leaf ends in one nonempty decimal index. */
+constexpr bool hasDecimalSuffix(std::string_view leaf, std::string_view prefix)
+{
+  if (leaf.size() <= prefix.size() || leaf.substr(0U, prefix.size()) != prefix) {
+    return false;
+  }
+  for (const auto digit : leaf.substr(prefix.size())) {
+    if (digit < '0' || digit > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** @brief Classifies a condition with or without a processor prefix. */
+constexpr Condition condition(std::string_view path)
+{
+  const auto separator = path.rfind('/');
+  const auto leaf = separator == std::string_view::npos ? path : path.substr(separator + 1U);
+  if (hasDecimalSuffix(leaf, "instructions:start#")) {
+    return Condition::Start;
+  }
+  if (hasDecimalSuffix(leaf, "instructions:stop#")) {
+    return Condition::Stop;
+  }
+  return hasDecimalSuffix(leaf, "tracehalt#") ? Condition::Halt : Condition::None;
+}
+
 /** @brief Tests whether a trace source type is decoded in the first release. */
 constexpr bool supportsSource(const std::string_view& type)
 {
@@ -155,6 +186,8 @@ struct TraceRunReference {
   std::optional<std::string> dataTypeError;
   std::optional<std::string> dataSizeError;
   std::optional<std::string> label;
+  // Symbol provenance is independent of the images used for instruction reconstruction.
+  std::optional<std::string> symbolFile;
   // The reader retains the complete YAML value. CtraceRunMeta validates and
   // narrows it to the CoreSight ATB trace-ID domain.
   std::optional<std::uint32_t> stream;
@@ -166,6 +199,13 @@ struct TraceRunReference {
   // specified ref path form [<pname>/]data#<index>.
   std::optional<std::size_t> dataSetupIndex;
   std::size_t line = 0U;
+
+  /** @brief Checks protocol and condition selectors for parsed and programmatic references. */
+  void validateSelectors(const std::string& path) const;
+
+private:
+  /** @brief Looks up a wire packet in the ETM protocol selected by this reference. */
+  bool isProtocolPacket(std::string_view packet) const;
 };
 
 namespace TraceRunSchema {
@@ -187,25 +227,7 @@ inline bool isDwtDataReference(const TraceRunReference& reference)
 /** @brief Tests whether a DWT reference describes a start, stop or halt condition. */
 inline bool isDwtConditionReference(const TraceRunReference& reference)
 {
-  if (reference.type != "dwt") {
-    return false;
-  }
-  const auto separator = reference.ref.rfind('/');
-  const auto leaf = separator == std::string::npos ? std::string_view(reference.ref)
-                                                   : std::string_view(reference.ref).substr(separator + 1U);
-  constexpr std::array<std::string_view, 3U> prefixes{{"instructions:start#", "instructions:stop#", "tracehalt#"}};
-  for (const auto prefix : prefixes) {
-    if (leaf.size() <= prefix.size() || leaf.substr(0U, prefix.size()) != prefix) {
-      continue;
-    }
-    for (const auto character : leaf.substr(prefix.size())) {
-      if (character < '0' || character > '9') {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
+  return reference.type == "dwt" && condition(reference.ref) != Condition::None;
 }
 
 /** @brief Tests whether a reference has the fields needed for a decoded route. */
@@ -220,7 +242,7 @@ inline bool hasConsumedRouteShape(const TraceRunReference& reference)
   if (reference.type == "itm") {
     return true;
   }
-  return isDwtDataReference(reference) || isDwtConditionReference(reference);
+  return isDwtDataReference(reference) || (reference.stream.has_value() && isDwtConditionReference(reference));
 }
 
 /** @brief Tests whether a reference represents timestamp configuration. */
@@ -246,6 +268,9 @@ inline bool isProcessorItmReference(const TraceRunReference& reference)
 /** @brief Tests whether a reference participates in processor-to-stream binding. */
 inline bool contributesStreamBinding(const TraceRunReference& reference)
 {
+  if (!reference.stream.has_value() && isDwtConditionReference(reference)) {
+    return false;
+  }
   return (reference.type == "dwt" || reference.type == "itm") &&
          (!reference.indices.empty() || isDwtDataReference(reference) || isTimestampReference(reference) ||
           isProcessorItmReference(reference));
@@ -320,6 +345,7 @@ struct TraceRunSetup {
 /** @brief Stores a parsed `*.ctrace-run.yml` input. */
 struct TraceRunConfig {
   std::string path;
+  std::optional<std::string> generatedBy;
   std::optional<TraceRunFormat> traceFormat;
   std::vector<TraceRunReference> references;
   std::vector<TraceRunSetup> setups;

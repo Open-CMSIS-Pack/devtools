@@ -68,12 +68,14 @@ using OpenCsdSkippedBytesSink = std::function<void(const TraceByteSkip&)>;
 class OpenCsdFormattedItmSession final : public OpenCsdItmSessionInterface {
 public:
   /**
-   * @brief Creates one full ITM decoder for every supplied formatted route.
+   * @brief Creates ITM and selected ETM decoders on a shared formatter.
    * @param routes Normalized routes, each with one unique Trace Bus ID in 1..111.
    * @param elementOutput Tree-wide generic-element output receiving OpenCSD channel IDs.
    * @param errorLogger Error logger kept active for the complete tree lifetime.
    * @param packetSink Routed raw-packet callback target shared by all decoder adapters.
    * @param unsupportedTraceIdSink Optional callback invoked once per observed unconfigured normal ID.
+   * @param etmDecoder Selected ETM sources sharing the formatted decoder tree.
+   * @param excluded Configured ETM IDs disabled for this conversion.
    * @param skippedBytesSink Optional callback reporting skipped payload bytes aggregated by reason and source ID.
    * @throws OpenCsdItmSessionError If route validation or external session setup fails.
    */
@@ -81,7 +83,8 @@ public:
                              ITraceErrorLog& errorLogger, OpenCsdFormattedItmPacketSink& packetSink,
                              OpenCsdUnsupportedTraceIdSink unsupportedTraceIdSink = {},
                              OpenCsdSkippedBytesSink skippedBytesSink = {},
-                             EtmTraceDecoder* etmDecoder = nullptr);
+                             EtmTraceDecoder* etmDecoder = nullptr,
+                             std::vector<std::uint8_t> excluded = {});
   /** @brief Disconnects callbacks and destroys the formatted DecodeTree without throwing. */
   ~OpenCsdFormattedItmSession() noexcept;
 
@@ -113,7 +116,8 @@ private:
   class RawFrameMonitor;
 
   /** @brief Validates route IDs before any OpenCSD process-global state is acquired. */
-  static std::vector<TraceRouteIdentity> validateRoutes(std::vector<TraceRouteIdentity>&& routes);
+  static std::vector<TraceRouteIdentity> validateRoutes(std::vector<TraceRouteIdentity>&& routes,
+                                                        const std::vector<std::uint8_t>& excluded);
   /** @brief Rethrows callback failures and publishes observations after one tree operation. */
   ocsd_datapath_resp_t completeOperation(ocsd_datapath_resp_t response, bool endOfTrace = false);
 

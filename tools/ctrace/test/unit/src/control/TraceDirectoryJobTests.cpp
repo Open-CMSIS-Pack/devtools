@@ -442,7 +442,7 @@ TEST(CtraceUnitTests, testTraceDirectoryDecodesFormattedInputThroughRawFrontend)
   EXPECT_FALSE(diagnostics.containsMessage("CTF output requires timestamps.clock"));
   EXPECT_FALSE(diagnostics.containsMessage("skipping raw trace channel"));
   EXPECT_FALSE(diagnostics.containsMessage("formatted raw trace input size"));
-  EXPECT_NE(readTestTextFile(traceDir / "Formatted.TB.csv").find(",1,itm,1,0x41,,,"), std::string::npos);
+  EXPECT_NE(readTestTextFile(traceDir / "Formatted.TB.csv").find(",1,itm,,1,0x41,,,,"), std::string::npos);
   EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / "Formatted.TB.ctf" / "stream_1"));
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Formatted.TB.ctf" / "stream_0"));
   EXPECT_FALSE(std::filesystem::exists(traceDir / "Formatted.TB.traceanalysis.xml"));
@@ -474,7 +474,7 @@ TEST(CtraceUnitTests, testTraceDirectoryReplacesStaleCsvWithIncompleteFormatterF
   EXPECT_TRUE(diagnostics.containsMessage(message));
   EXPECT_FALSE(diagnostics.containsMessage("CTF output requires timestamps.clock"));
   EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.csv"),
-            "cycles,stream,type,index,value,pc,address,note\n,,error,,,,," + message + "\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n,,error,,,,,,," + message + "\n");
   EXPECT_EQ(readTestTextFile(traceDir / "Partial.TB.raw"), std::string(15U, 'f'));
 }
 
@@ -593,7 +593,7 @@ TEST(CtraceUnitTests, testTraceDirectoryDecodesAllExplicitInputsWithoutReplacing
   EXPECT_EQ(readTestTextFile(traceDir / "Multiple.ctf" / "sentinel"), "legacy bundle");
   for (const auto& channel : channels) {
     const auto capture = "Multiple." + channel;
-    EXPECT_EQ(readTestTextFile(traceDir / (capture + ".csv")), "cycles,stream,type,index,value,pc,address,note\n");
+    EXPECT_EQ(readTestTextFile(traceDir / (capture + ".csv")), "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
     EXPECT_TRUE(std::filesystem::is_regular_file(traceDir / (capture + ".ctf") / "metadata"));
     EXPECT_FALSE(std::filesystem::exists(traceDir / (capture + ".ctf") / "sentinel"));
     EXPECT_EQ(readTestTextFile(traceDir / (capture + ".traceanalysis.xml")), "xml sentinel");
@@ -652,8 +652,8 @@ TEST(CtraceUnitTests, testTraceDirectoryReportsNormalizedSetupWarningWithContext
   EXPECT_EQ(diagnostics.failureCount(), 0U);
   EXPECT_FALSE(diagnostics.containsMessage("ITM data was received on a channel not enabled"));
   const auto csv = readTestTextFile(traceDir / "Conflicting.TB.csv");
-  EXPECT_NE(csv.find(",1,itm,1,0x41,,,"), std::string::npos);
-  EXPECT_NE(csv.find(",1,itm,2,0x41,,,"), std::string::npos);
+  EXPECT_NE(csv.find(",1,itm,,1,0x41,,,,"), std::string::npos);
+  EXPECT_NE(csv.find(",1,itm,,2,0x41,,,,"), std::string::npos);
 }
 
 TEST(CtraceUnitTests, testTraceDirectoryContinuesAfterInputSpecificMetadataFailure)
@@ -902,7 +902,7 @@ TEST(CtraceUnitTests, testFileDecodeJobUsesInjectedSessionForFormattedInput)
   EXPECT_TRUE(sessionCreated);
   EXPECT_FALSE(diagnostics.containsMessage("formatted trace input is not enabled yet"));
   EXPECT_EQ(readTestTextFile(temporaryPath.path() / "formatted.TB.csv"),
-            "cycles,stream,type,index,value,pc,address,note\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n");
 }
 
 TEST(CtraceUnitTests, testInputSelectionAndPreflightNeverConstructDecoder)
@@ -945,12 +945,12 @@ static void expectGlobalDecodeAbort(const std::filesystem::path& csvPath, const 
 {
   const auto lines = readTestLines(csvPath);
   ASSERT_GE(lines.size(), 2U);
-  EXPECT_EQ(lines.front(), "cycles,stream,type,index,value,pc,address,note");
-  EXPECT_EQ(lines.back().find(",,error,,,,,"), 0U) << "abort must have no timestamp, stream, or index";
+  EXPECT_EQ(lines.front(), "cycles,stream,type,packet,index,value,pc,address,opcode,note");
+  EXPECT_EQ(lines.back().find(",,error,,,,,,,"), 0U) << "abort must have no timestamp, stream, or index";
   const auto prefix = "decode aborted after processing " + std::to_string(processed) +
                       " input bytes; trace is incomplete: ";
   const auto compact = "Decode aborted; trace incomplete; " + std::string(compactReason);
-  EXPECT_EQ(lines.back(), ",,error,,,,," + compact);
+  EXPECT_EQ(lines.back(), ",,error,,,,,,," + compact);
   EXPECT_EQ(std::count_if(lines.begin(), lines.end(), [](const auto& line) {
               return line.find("Decode aborted; trace incomplete") != std::string::npos;
             }), 1);
@@ -1062,8 +1062,8 @@ TEST(CtraceUnitTests, testFileDecodeJobRetainsFormatterTailAfterEarlyDecoderFail
     ASSERT_NE(tail, nullptr);
     EXPECT_EQ(tail->severity, DiagnosticSink::Severity::Error);
     const auto csv = readTestTextFile(temporaryPath.path() / "Early.TB.csv");
-    EXPECT_NE(csv.find(",,error,,,,," + message + "\n"), std::string::npos);
-    EXPECT_NE(csv.find(",,error,,,,,Decode aborted; trace incomplete"), std::string::npos);
+    EXPECT_NE(csv.find(",,error,,,,,,," + message + "\n"), std::string::npos);
+    EXPECT_NE(csv.find(",,error,,,,,,,Decode aborted; trace incomplete"), std::string::npos);
     EXPECT_EQ(readTestLines(temporaryPath.path() / "Early.TB.csv").size(), 3U);
     EXPECT_EQ(script->pushCalls, failInitialization ? 0U : 1U);
     EXPECT_EQ(script->endCalls, 0U);
@@ -1102,7 +1102,7 @@ TEST(CtraceUnitTests, testFileDecodeJobPreservesFatalPacketContextWithoutInventi
       << "input progress plus protocol packet size is not a physical packet interval";
   EXPECT_EQ(diagnostics.failureCount(), 1U);
   EXPECT_EQ(readTestLines(temporaryPath.path() / "packet.SWO.csv").back(),
-            ",,error,,,,,Decode aborted; trace incomplete; Incomplete ITM packet at EOF");
+            ",,error,,,,,,,Decode aborted; trace incomplete; Incomplete ITM packet at EOF");
 }
 
 TEST(CtraceUnitTests, testFileDecodeJobKeepsSafePrefixAndRejectsFatalBatchForAllOutputs)
@@ -1137,7 +1137,7 @@ TEST(CtraceUnitTests, testFileDecodeJobKeepsSafePrefixAndRejectsFatalBatchForAll
                           "OpenCSD out of memory");
   const auto lines = readTestLines(csvPath);
   ASSERT_EQ(lines.size(), 3U);
-  EXPECT_EQ(lines[1], "42,1,itm,1,0x41,,,");
+  EXPECT_EQ(lines[1], "42,1,itm,,1,0x41,,,,");
   EXPECT_EQ(readTestTextFile(csvPath).find("0x58"), std::string::npos)
       << "callbacks from the fatal root operation must never reach the retained CSV";
   EXPECT_FALSE(std::filesystem::exists(temporaryPath.path() / "prefix.TB.ctf"));
@@ -1170,7 +1170,7 @@ TEST(CtraceUnitTests, testFileDecodeJobRetainsCsvAfterFatalEndOfTrace)
                           "End of trace: OpenCSD error");
   const auto lines = readTestLines(csvPath);
   ASSERT_EQ(lines.size(), 3U);
-  EXPECT_EQ(lines[1], "42,,itm,1,0x41,,,");
+  EXPECT_EQ(lines[1], "42,,itm,,1,0x41,,,,");
   EXPECT_EQ(readTestTextFile(csvPath).find("0x58"), std::string::npos);
 }
 
@@ -1240,9 +1240,9 @@ TEST(CtraceUnitTests, testFileDecodeJobConsumesPreflightedHandleAfterPathReplace
   EXPECT_NO_THROW(job.run());
   EXPECT_EQ(diagnostics.failureCount(), 0U);
   EXPECT_EQ(readTestTextFile(temporaryPath.path() / "retained.SWO.csv"),
-            "cycles,stream,type,index,value,pc,address,note\n"
-            "0,,pcsample,,,0x08001234,,\n"
-            "0,,itm,1,0x41,,,\n");
+            "cycles,stream,type,packet,index,value,pc,address,opcode,note\n"
+            "0,,pcsample,,,,0x08001234,,,\n"
+            "0,,itm,,1,0x41,,,,\n");
   const auto* inspection = findDiagnostic(diagnostics, "raw input inspection context");
   ASSERT_NE(inspection, nullptr);
   EXPECT_NE(std::find(inspection->context.begin(), inspection->context.end(),

@@ -13,33 +13,34 @@
 #include <sstream>
 #include <stdexcept>
 
+// OpenCSD packetTypeName is private. Retain its protocol spellings, including status punctuation.
 const char* EtmRecordMapper::name(ocsd_etmv3_pkt_type type)
 {
   switch (type) {
-    case ETM3_PKT_NOTSYNC: return "notsync";
-    case ETM3_PKT_INCOMPLETE_EOT: return "incomplete_eot";
-    case ETM3_PKT_BRANCH_ADDRESS: return "branch_address";
-    case ETM3_PKT_A_SYNC: return "async";
-    case ETM3_PKT_CYCLE_COUNT: return "cycle_count";
-    case ETM3_PKT_I_SYNC: return "i_sync";
-    case ETM3_PKT_I_SYNC_CYCLE: return "i_sync_cycle";
-    case ETM3_PKT_TRIGGER: return "trigger";
-    case ETM3_PKT_P_HDR: return "p_hdr";
-    case ETM3_PKT_STORE_FAIL: return "store_fail";
-    case ETM3_PKT_OOO_DATA: return "ooo_data";
-    case ETM3_PKT_OOO_ADDR_PLC: return "ooo_addr_plc";
-    case ETM3_PKT_NORM_DATA: return "norm_data";
-    case ETM3_PKT_DATA_SUPPRESSED: return "data_suppressed";
-    case ETM3_PKT_VAL_NOT_TRACED: return "val_not_traced";
-    case ETM3_PKT_IGNORE: return "ignore";
-    case ETM3_PKT_CONTEXT_ID: return "context_id";
-    case ETM3_PKT_VMID: return "vmid";
-    case ETM3_PKT_EXCEPTION_ENTRY: return "exception_entry";
-    case ETM3_PKT_EXCEPTION_EXIT: return "exception_exit";
-    case ETM3_PKT_TIMESTAMP: return "timestamp";
-    case ETM3_PKT_BAD_SEQUENCE: return "bad_sequence";
-    case ETM3_PKT_BAD_TRACEMODE: return "bad_tracemode";
-    case ETM3_PKT_RESERVED: return "reserved";
+    case ETM3_PKT_NOTSYNC: return "NOTSYNC";
+    case ETM3_PKT_INCOMPLETE_EOT: return "INCOMPLETE_EOT.";
+    case ETM3_PKT_BRANCH_ADDRESS: return "BRANCH_ADDRESS";
+    case ETM3_PKT_A_SYNC: return "A_SYNC";
+    case ETM3_PKT_CYCLE_COUNT: return "CYCLE_COUNT";
+    case ETM3_PKT_I_SYNC: return "I_SYNC";
+    case ETM3_PKT_I_SYNC_CYCLE: return "I_SYNC_CYCLE";
+    case ETM3_PKT_TRIGGER: return "TRIGGER";
+    case ETM3_PKT_P_HDR: return "P_HDR";
+    case ETM3_PKT_STORE_FAIL: return "STORE_FAIL";
+    case ETM3_PKT_OOO_DATA: return "OOO_DATA";
+    case ETM3_PKT_OOO_ADDR_PLC: return "OOO_ADDR_PLC";
+    case ETM3_PKT_NORM_DATA: return "NORM_DATA";
+    case ETM3_PKT_DATA_SUPPRESSED: return "DATA_SUPPRESSED";
+    case ETM3_PKT_VAL_NOT_TRACED: return "VAL_NOT_TRACED";
+    case ETM3_PKT_IGNORE: return "IGNORE";
+    case ETM3_PKT_CONTEXT_ID: return "CONTEXT_ID";
+    case ETM3_PKT_VMID: return "VMID";
+    case ETM3_PKT_EXCEPTION_ENTRY: return "EXCEPTION_ENTRY";
+    case ETM3_PKT_EXCEPTION_EXIT: return "EXCEPTION_EXIT";
+    case ETM3_PKT_TIMESTAMP: return "TIMESTAMP";
+    case ETM3_PKT_BAD_SEQUENCE: return "BAD_SEQUENCE";
+    case ETM3_PKT_BAD_TRACEMODE: return "BAD_TRACEMODE";
+    case ETM3_PKT_RESERVED: return "I_RESERVED";
     default: throw std::invalid_argument(formatMessage(MessageId::EtmV3PacketUnsupported));
   }
 }
@@ -47,62 +48,62 @@ const char* EtmRecordMapper::name(ocsd_etmv3_pkt_type type)
 const char* EtmRecordMapper::name(ocsd_etmv4_i_pkt_type type)
 {
   switch (type) {
-    case ETM4_PKT_I_NOTSYNC: return "notsync";
-    case ETM4_PKT_I_INCOMPLETE_EOT: return "incomplete_eot";
-    case ETM4_PKT_I_BAD_SEQUENCE: return "bad_sequence";
-    case ETM4_PKT_I_BAD_TRACEMODE: return "bad_tracemode";
-    case ETM4_PKT_I_RESERVED: return "reserved";
-    case ETM4_PKT_I_RESERVED_CFG: return "reserved_cfg";
-    case ETM4_PKT_I_TRACE_INFO: return "trace_info";
-    case ETM4_PKT_I_TIMESTAMP: return "timestamp";
-    case ETM4_PKT_I_TRACE_ON: return "trace_on";
-    case ETM4_PKT_I_FUNC_RET: return "func_ret";
-    case ETM4_PKT_I_EXCEPT: return "exception";
-    case ETM4_PKT_I_EXCEPT_RTN: return "exception_return";
-    case ETM4_PKT_I_CCNT_F1: return "ccnt_f1";
-    case ETM4_PKT_I_CCNT_F2: return "ccnt_f2";
-    case ETM4_PKT_I_CCNT_F3: return "ccnt_f3";
-    case ETM4_PKT_I_NUM_DS_MKR: return "num_ds_mkr";
-    case ETM4_PKT_I_UNNUM_DS_MKR: return "unnum_ds_mkr";
-    case ETM4_PKT_I_COMMIT: return "commit";
-    case ETM4_PKT_I_CANCEL_F1: return "cancel_f1";
-    case ETM4_PKT_I_CANCEL_F1_MISPRED: return "cancel_f1_mispred";
-    case ETM4_PKT_I_MISPREDICT: return "mispredict";
-    case ETM4_PKT_I_CANCEL_F2: return "cancel_f2";
-    case ETM4_PKT_I_CANCEL_F3: return "cancel_f3";
-    case ETM4_PKT_I_COND_I_F1: return "cond_i_f1";
-    case ETM4_PKT_I_COND_I_F2: return "cond_i_f2";
-    case ETM4_PKT_I_COND_I_F3: return "cond_i_f3";
-    case ETM4_PKT_I_COND_FLUSH: return "cond_flush";
-    case ETM4_PKT_I_COND_RES_F1: return "cond_res_f1";
-    case ETM4_PKT_I_COND_RES_F2: return "cond_res_f2";
-    case ETM4_PKT_I_COND_RES_F3: return "cond_res_f3";
-    case ETM4_PKT_I_COND_RES_F4: return "cond_res_f4";
-    case ETM4_PKT_I_IGNORE: return "ignore";
-    case ETM4_PKT_I_EVENT: return "event";
-    case ETM4_PKT_I_CTXT: return "context";
-    case ETM4_PKT_I_ADDR_CTXT_L_32IS0: return "addr_ctxt_l_32is0";
-    case ETM4_PKT_I_ADDR_CTXT_L_32IS1: return "addr_ctxt_l_32is1";
-    case ETM4_PKT_I_ADDR_CTXT_L_64IS0: return "addr_ctxt_l_64is0";
-    case ETM4_PKT_I_ADDR_CTXT_L_64IS1: return "addr_ctxt_l_64is1";
-    case ETM4_PKT_I_TS_MARKER: return "ts_marker";
-    case ETM4_PKT_I_ADDR_MATCH: return "addr_match";
-    case ETM4_PKT_I_ADDR_S_IS0: return "addr_s_is0";
-    case ETM4_PKT_I_ADDR_S_IS1: return "addr_s_is1";
-    case ETM4_PKT_I_ADDR_L_32IS0: return "addr_l_32is0";
-    case ETM4_PKT_I_ADDR_L_32IS1: return "addr_l_32is1";
-    case ETM4_PKT_I_ADDR_L_64IS0: return "addr_l_64is0";
-    case ETM4_PKT_I_ADDR_L_64IS1: return "addr_l_64is1";
-    case ETM4_PKT_I_Q: return "q";
-    case ETM4_PKT_I_ATOM_F1: return "atom_f1";
-    case ETM4_PKT_I_ATOM_F2: return "atom_f2";
-    case ETM4_PKT_I_ATOM_F3: return "atom_f3";
-    case ETM4_PKT_I_ATOM_F4: return "atom_f4";
-    case ETM4_PKT_I_ATOM_F5: return "atom_f5";
-    case ETM4_PKT_I_ATOM_F6: return "atom_f6";
-    case ETM4_PKT_I_ASYNC: return "async";
-    case ETM4_PKT_I_DISCARD: return "discard";
-    case ETM4_PKT_I_OVERFLOW: return "overflow";
+    case ETM4_PKT_I_NOTSYNC: return "I_NOT_SYNC";
+    case ETM4_PKT_I_INCOMPLETE_EOT: return "I_INCOMPLETE_EOT";
+    case ETM4_PKT_I_BAD_SEQUENCE: return "I_BAD_SEQUENCE";
+    case ETM4_PKT_I_BAD_TRACEMODE: return "I_BAD_TRACEMODE";
+    case ETM4_PKT_I_RESERVED: return "I_RESERVED";
+    case ETM4_PKT_I_RESERVED_CFG: return "I_RESERVED_CFG";
+    case ETM4_PKT_I_TRACE_INFO: return "I_TRACE_INFO";
+    case ETM4_PKT_I_TIMESTAMP: return "I_TIMESTAMP";
+    case ETM4_PKT_I_TRACE_ON: return "I_TRACE_ON";
+    case ETM4_PKT_I_FUNC_RET: return "I_FUNC_RET";
+    case ETM4_PKT_I_EXCEPT: return "I_EXCEPT";
+    case ETM4_PKT_I_EXCEPT_RTN: return "I_EXCEPT_RTN";
+    case ETM4_PKT_I_CCNT_F1: return "I_CCNT_F1";
+    case ETM4_PKT_I_CCNT_F2: return "I_CCNT_F2";
+    case ETM4_PKT_I_CCNT_F3: return "I_CCNT_F3";
+    case ETM4_PKT_I_NUM_DS_MKR: return "I_NUM_DS_MKR";
+    case ETM4_PKT_I_UNNUM_DS_MKR: return "I_UNNUM_DS_MKR";
+    case ETM4_PKT_I_COMMIT: return "I_COMMIT";
+    case ETM4_PKT_I_CANCEL_F1: return "I_CANCEL_F1";
+    case ETM4_PKT_I_CANCEL_F1_MISPRED: return "I_CANCEL_F1_MISPRED";
+    case ETM4_PKT_I_MISPREDICT: return "I_MISPREDICT";
+    case ETM4_PKT_I_CANCEL_F2: return "I_CANCEL_F2";
+    case ETM4_PKT_I_CANCEL_F3: return "I_CANCEL_F3";
+    case ETM4_PKT_I_COND_I_F1: return "I_COND_I_F1";
+    case ETM4_PKT_I_COND_I_F2: return "I_COND_I_F2";
+    case ETM4_PKT_I_COND_I_F3: return "I_COND_I_F3";
+    case ETM4_PKT_I_COND_FLUSH: return "I_COND_FLUSH";
+    case ETM4_PKT_I_COND_RES_F1: return "I_COND_RES_F1";
+    case ETM4_PKT_I_COND_RES_F2: return "I_COND_RES_F2";
+    case ETM4_PKT_I_COND_RES_F3: return "I_COND_RES_F3";
+    case ETM4_PKT_I_COND_RES_F4: return "I_COND_RES_F4";
+    case ETM4_PKT_I_IGNORE: return "I_IGNORE";
+    case ETM4_PKT_I_EVENT: return "I_EVENT";
+    case ETM4_PKT_I_CTXT: return "I_CTXT";
+    case ETM4_PKT_I_ADDR_CTXT_L_32IS0: return "I_ADDR_CTXT_L_32IS0";
+    case ETM4_PKT_I_ADDR_CTXT_L_32IS1: return "I_ADDR_CTXT_L_32IS1";
+    case ETM4_PKT_I_ADDR_CTXT_L_64IS0: return "I_ADDR_CTXT_L_64IS0";
+    case ETM4_PKT_I_ADDR_CTXT_L_64IS1: return "I_ADDR_CTXT_L_64IS1";
+    case ETM4_PKT_I_TS_MARKER: return "I_TS_MARKER";
+    case ETM4_PKT_I_ADDR_MATCH: return "I_ADDR_MATCH";
+    case ETM4_PKT_I_ADDR_S_IS0: return "I_ADDR_S_IS0";
+    case ETM4_PKT_I_ADDR_S_IS1: return "I_ADDR_S_IS1";
+    case ETM4_PKT_I_ADDR_L_32IS0: return "I_ADDR_L_32IS0";
+    case ETM4_PKT_I_ADDR_L_32IS1: return "I_ADDR_L_32IS1";
+    case ETM4_PKT_I_ADDR_L_64IS0: return "I_ADDR_L_64IS0";
+    case ETM4_PKT_I_ADDR_L_64IS1: return "I_ADDR_L_64IS1";
+    case ETM4_PKT_I_Q: return "I_Q";
+    case ETM4_PKT_I_ATOM_F1: return "I_ATOM_F1";
+    case ETM4_PKT_I_ATOM_F2: return "I_ATOM_F2";
+    case ETM4_PKT_I_ATOM_F3: return "I_ATOM_F3";
+    case ETM4_PKT_I_ATOM_F4: return "I_ATOM_F4";
+    case ETM4_PKT_I_ATOM_F5: return "I_ATOM_F5";
+    case ETM4_PKT_I_ATOM_F6: return "I_ATOM_F6";
+    case ETM4_PKT_I_ASYNC: return "I_ASYNC";
+    case ETM4_PKT_I_DISCARD: return "I_DISCARD";
+    case ETM4_PKT_I_OVERFLOW: return "I_OVERFLOW";
     default: throw std::invalid_argument(formatMessage(MessageId::EtmV4PacketUnsupported));
   }
 }
@@ -159,18 +160,25 @@ EtmTraceEvent EtmRecordMapper::raw(EtmCore core, const char* name, std::uint32_t
 
 bool EtmRecordMapper::isStatus(const EtmTraceEvent& event)
 {
-  return event.packet == "notsync" || event.packet == "incomplete_eot" || event.packet == "bad_sequence" ||
-         event.packet == "bad_tracemode" || event.packet == "reserved" || event.packet == "reserved_cfg";
+  return isNotSync(event) || event.packet == "INCOMPLETE_EOT." || event.packet == "I_INCOMPLETE_EOT" ||
+         event.packet == "BAD_SEQUENCE" || event.packet == "I_BAD_SEQUENCE" ||
+         event.packet == "BAD_TRACEMODE" || event.packet == "I_BAD_TRACEMODE" ||
+         event.packet == "I_RESERVED" || event.packet == "I_RESERVED_CFG";
+}
+
+bool EtmRecordMapper::isNotSync(const EtmTraceEvent& event)
+{
+  return event.packet == "NOTSYNC" || event.packet == "I_NOT_SYNC";
 }
 
 bool EtmRecordMapper::isError(const EtmTraceEvent& event)
 {
-  return isStatus(event) && event.packet != "notsync";
+  return isStatus(event) && !isNotSync(event);
 }
 
 bool EtmRecordMapper::synchronizes(const EtmTraceEvent& event)
 {
-  return event.packet == "i_sync" || event.packet == "i_sync_cycle" || event.packet == "trace_info";
+  return event.packet == "I_SYNC" || event.packet == "I_SYNC_CYCLE" || event.packet == "I_TRACE_INFO";
 }
 
 bool EtmRecordMapper::cancels(const EtmTraceEvent& event)
@@ -321,11 +329,32 @@ void EtmRecordMapper::timing(EtmTraceEvent& event, bool timestamp, const char* a
   field(event, "timing_association", association);
 }
 
+void EtmRecordMapper::timestamp(EtmTraceEvent& event, TimestampState* state, unsigned bits,
+                                std::uint64_t value, const char* key)
+{
+  // OpenCSD merges updates into the previous timestamp. Track validity separately per source.
+  const unsigned width = state && state->width == 48U ? 48U : 64U;
+  const bool complete = bits >= width || (state && state->complete);
+  if (complete) {
+    event.value = width == 48U ? value & 0xffffffffffffULL : value;
+  } else {
+    hexField(event, key, value & ((1ULL << bits) - 1ULL));
+  }
+  if (state) {
+    state->complete = complete;
+  }
+  field(event, "timestamp_complete", complete ? "1" : "unknown");
+  timing(event, true, "protocol");
+}
+
 EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv3_pkt& value,
-                                    std::uint32_t size, const std::uint8_t* bytes)
+                                    std::uint32_t size, const std::uint8_t* bytes, TimestampState* state)
 {
   auto event = raw(core, name(value.type), size, bytes);
   if (isStatus(event)) {
+    if (state) {
+      state->complete = false;
+    }
     if (value.err_type != ETM3_PKT_NOERROR) {
       field(event, "packet.err_type", static_cast<std::uint32_t>(value.err_type));
     }
@@ -347,6 +376,10 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv3_pkt& value,
       break;
     case ETM3_PKT_I_SYNC:
     case ETM3_PKT_I_SYNC_CYCLE:
+      if (state && value.isync_info.reason == iSync_TraceRestartAfterOverflow) {
+        state->complete = false;
+      }
+      event.index = static_cast<std::uint32_t>(value.isync_info.reason);
       field(event, "packet.isync_info.reason", value.isync_info.reason);
       field(event, "packet.isync_info.no_address", value.isync_info.no_address);
       field(event, "packet.isync_info.has_LSipAddress", value.isync_info.has_LSipAddress);
@@ -385,13 +418,7 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv3_pkt& value,
       break;
     case ETM3_PKT_TIMESTAMP:
       field(event, "packet.ts_update_bits", value.ts_update_bits);
-      if (value.ts_update_bits == 64U) {
-        event.value = value.timestamp;
-      } else {
-        hexField(event, "packet.timestamp", value.timestamp);
-      }
-      field(event, "timestamp_complete", value.ts_update_bits == 64U ? "1" : "unknown");
-      timing(event, true, "protocol");
+      timestamp(event, state, value.ts_update_bits, value.timestamp, "packet.timestamp");
       break;
     case ETM3_PKT_EXCEPTION_ENTRY:
       field(event, "exception_kind", "data_push_marker");
@@ -425,19 +452,27 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv3_pkt& value,
 }
 
 EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv4_i_pkt& value,
-                                    std::uint32_t size, const std::uint8_t* bytes)
+                                    std::uint32_t size, const std::uint8_t* bytes, TimestampState* state)
 {
   auto event = raw(core, name(value.type), size, bytes);
   if (isStatus(event)) {
+    if (state) {
+      state->complete = false;
+    }
     if (value.err_type != ETM4_PKT_I_NO_ERR_TYPE) {
       field(event, "packet.err_type", static_cast<std::uint32_t>(value.err_type));
     }
-    if (event.packet != "notsync") {
+    if (!isNotSync(event)) {
       hexField(event, "packet.err_hdr_val", value.err_hdr_val);
     }
     return event;
   }
   switch (value.type) {
+    case ETM4_PKT_I_OVERFLOW:
+      if (state) {
+        state->complete = false;
+      }
+      break;
     case ETM4_PKT_I_TRACE_INFO:
       field(event, "packet.pkt_valid.bits.trace_info_valid", value.pkt_valid.bits.trace_info_valid);
       field(event, "packet.pkt_valid.bits.spec_depth_valid", value.pkt_valid.bits.spec_depth_valid);
@@ -461,13 +496,7 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv4_i_pkt& valu
       field(event, "packet.pkt_valid.bits.ts_valid", value.pkt_valid.bits.ts_valid);
       if (value.pkt_valid.bits.ts_valid) {
         field(event, "packet.ts.bits_changed", value.ts.bits_changed);
-        if (value.ts.bits_changed == 64U) {
-          event.value = value.ts.timestamp;
-        } else {
-          hexField(event, "packet.ts.timestamp", value.ts.timestamp);
-        }
-        field(event, "timestamp_complete", value.ts.bits_changed == 64U ? "1" : "unknown");
-        timing(event, true, "protocol");
+        timestamp(event, state, value.ts.bits_changed, value.ts.timestamp, "packet.ts.timestamp");
       }
       break;
     case ETM4_PKT_I_EXCEPT:
@@ -509,7 +538,12 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv4_i_pkt& valu
       field(event, "packet.dsm_val", value.dsm_val);
       break;
     case ETM4_PKT_I_EVENT:
-      hexField(event, "packet.event_val", value.event_val);
+      event.value = value.event_val;
+      for (std::uint32_t bit = 0U; bit < 4U; ++bit) {
+        if (value.event_val == (1U << bit)) {
+          event.index = bit;
+        }
+      }
       break;
     case ETM4_PKT_I_COND_I_F1:
     case ETM4_PKT_I_COND_I_F2:
@@ -577,6 +611,9 @@ EtmTraceEvent EtmRecordMapper::packet(EtmCore core, const ocsd_etmv4_i_pkt& valu
       timing(event, false, "protocol");
     } else {
       field(event, "packet.cycle_count", value.cycle_count);
+      if (value.type == ETM4_PKT_I_TIMESTAMP) {
+        event.timestampCycles = value.cycle_count;
+      }
     }
   }
   if (value.pkt_valid.bits.commit_elem_valid) {
@@ -595,7 +632,7 @@ EtmTraceEvent EtmRecordMapper::element(EtmCore core, const ocsd_generic_trace_el
   switch (value.elem_type) {
     case OCSD_GEN_TRC_ELEM_NO_SYNC:
     case OCSD_GEN_TRC_ELEM_EO_TRACE:
-      event.packet = value.elem_type == OCSD_GEN_TRC_ELEM_NO_SYNC ? "no_sync" : "eo_trace";
+      event.packet = value.elem_type == OCSD_GEN_TRC_ELEM_NO_SYNC ? "NO_SYNC" : "EO_TRACE";
       field(event, "reason", reason(value.unsync_eot_info));
       if (value.elem_type == OCSD_GEN_TRC_ELEM_EO_TRACE && value.extended_data) {
         if (value.ptr_extended_data == nullptr) {
@@ -619,7 +656,7 @@ EtmTraceEvent EtmRecordMapper::element(EtmCore core, const ocsd_generic_trace_el
       // Terminal rows never inherit payload flags or addresses from reused element storage.
       return event;
     case OCSD_GEN_TRC_ELEM_TRACE_ON:
-      event.packet = "trace_on";
+      event.packet = "TRACE_ON";
       switch (value.trace_on_reason) {
         case TRACE_ON_NORMAL: field(event, "reason", "normal"); break;
         case TRACE_ON_OVERFLOW: field(event, "reason", "overflow"); break;
@@ -628,25 +665,18 @@ EtmTraceEvent EtmRecordMapper::element(EtmCore core, const ocsd_generic_trace_el
       }
       break;
     case OCSD_GEN_TRC_ELEM_PE_CONTEXT:
-      event.packet = "pe_context";
+      event.packet = "PE_CONTEXT";
       context(event, value.context);
       break;
     case OCSD_GEN_TRC_ELEM_INSTR_RANGE:
     case OCSD_GEN_TRC_ELEM_I_RANGE_NOPATH:
-      event.packet = value.elem_type == OCSD_GEN_TRC_ELEM_INSTR_RANGE ? "instr_range" : "i_range_nopath";
+      event.packet = value.elem_type == OCSD_GEN_TRC_ELEM_INSTR_RANGE ? "INSTR_RANGE" : "I_RANGE_NOPATH";
       event.pc = value.st_addr;
       event.address = value.en_addr;
       field(event, "element.num_instr_range", value.num_instr_range);
-      if (value.elem_type == OCSD_GEN_TRC_ELEM_INSTR_RANGE) {
-        field(event, "last_executed", value.last_instr_exec);
-        field(event, "last_size", value.last_instr_sz);
-        field(event, "last_conditional", value.last_instr_cond);
-        field(event, "last_type", value.last_i_type);
-        field(event, "last_subtype", value.last_i_subtype);
-      }
       break;
     case OCSD_GEN_TRC_ELEM_ADDR_NACC:
-      event.packet = "addr_nacc";
+      event.packet = "ADDR_NACC";
       event.address = value.st_addr;
       // ETMv3 uses the union member to describe the failed memory access, not an exception.
       if (core == EtmCore::CortexM4) {
@@ -654,7 +684,7 @@ EtmTraceEvent EtmRecordMapper::element(EtmCore core, const ocsd_generic_trace_el
       }
       break;
     case OCSD_GEN_TRC_ELEM_EXCEPTION:
-      event.packet = "exception";
+      event.packet = "EXCEPTION";
       field(event, "element.excep_data_marker", value.excep_data_marker);
       if (value.excep_data_marker) {
         field(event, "exception_kind", "data_push_marker");
@@ -675,37 +705,37 @@ EtmTraceEvent EtmRecordMapper::element(EtmCore core, const ocsd_generic_trace_el
       }
       break;
     case OCSD_GEN_TRC_ELEM_EXCEPTION_RET:
-      event.packet = "exception_ret";
+      event.packet = "EXCEPTION_RET";
       field(event, "return_marker", 1U);
       break;
     case OCSD_GEN_TRC_ELEM_TIMESTAMP:
-      event.packet = "timestamp";
+      event.packet = "TIMESTAMP";
       event.value = value.timestamp;
       timing(event, true, "preceding_elements");
       break;
     case OCSD_GEN_TRC_ELEM_CYCLE_COUNT:
-      event.packet = "cycle_count";
+      event.packet = "CYCLE_COUNT";
       event.value = value.cycle_count;
       timing(event, false, "preceding_instruction_range");
       break;
     case OCSD_GEN_TRC_ELEM_EVENT:
-      event.packet = "event";
+      event.packet = "EVENT";
       field(event, "element.trace_event.ev_type", value.trace_event.ev_type);
       if (value.trace_event.ev_type == EVENT_NUMBERED) {
         field(event, "element.trace_event.ev_number", value.trace_event.ev_number);
       }
       break;
     case OCSD_GEN_TRC_ELEM_SYNC_MARKER:
-      event.packet = "sync_marker";
+      event.packet = "SYNC_MARKER";
       field(event, "element.sync_marker.type", value.sync_marker.type);
       field(event, "element.sync_marker.value", value.sync_marker.value);
       break;
     case OCSD_GEN_TRC_ELEM_ADDR_UNKNOWN:
-      event.packet = "addr_unknown";
+      event.packet = "ADDR_UNKNOWN";
       field(event, "reason", "address_unknown");
       break;
     case OCSD_GEN_TRC_ELEM_UNKNOWN:
-      event.packet = "unknown";
+      event.packet = "UNKNOWN";
       field(event, "reason", "unknown_element");
       break;
     default: throw std::invalid_argument(formatMessage(MessageId::EtmElementUnsupported));

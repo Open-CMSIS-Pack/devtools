@@ -50,7 +50,7 @@ protected:
     EXPECT_FALSE(event.address);
     EXPECT_FALSE(event.exception);
     EXPECT_FALSE(event.value);
-    EXPECT_TRUE(event.execution.empty());
+    EXPECT_FALSE(event.opcode);
     EXPECT_EQ(event.opcodeBytes, 0U);
     EXPECT_FALSE(field(event, "element.num_instr_range"));
   }
@@ -72,30 +72,30 @@ TEST_F(EtmRecordMapperTest, RawRecordsOwnEveryByteAndRejectMissingStorage)
 TEST_F(EtmRecordMapperTest, AppendixNamesKeepFormatVariantsDistinct)
 {
   const std::pair<ocsd_etmv4_i_pkt_type, const char*> names[]{
-    {ETM4_PKT_I_TRACE_INFO, "trace_info"}, {ETM4_PKT_I_TRACE_ON, "trace_on"},
-    {ETM4_PKT_I_TIMESTAMP, "timestamp"}, {ETM4_PKT_I_IGNORE, "ignore"},
-    {ETM4_PKT_I_DISCARD, "discard"}, {ETM4_PKT_I_OVERFLOW, "overflow"},
-    {ETM4_PKT_I_EXCEPT, "exception"}, {ETM4_PKT_I_EXCEPT_RTN, "exception_return"},
-    {ETM4_PKT_I_CCNT_F1, "ccnt_f1"}, {ETM4_PKT_I_CCNT_F2, "ccnt_f2"}, {ETM4_PKT_I_CCNT_F3, "ccnt_f3"},
-    {ETM4_PKT_I_COMMIT, "commit"}, {ETM4_PKT_I_MISPREDICT, "mispredict"},
-    {ETM4_PKT_I_CANCEL_F1, "cancel_f1"}, {ETM4_PKT_I_CANCEL_F1_MISPRED, "cancel_f1_mispred"},
-    {ETM4_PKT_I_CANCEL_F2, "cancel_f2"}, {ETM4_PKT_I_CANCEL_F3, "cancel_f3"},
-    {ETM4_PKT_I_COND_I_F1, "cond_i_f1"}, {ETM4_PKT_I_COND_I_F2, "cond_i_f2"},
-    {ETM4_PKT_I_COND_I_F3, "cond_i_f3"}, {ETM4_PKT_I_COND_FLUSH, "cond_flush"},
-    {ETM4_PKT_I_COND_RES_F1, "cond_res_f1"}, {ETM4_PKT_I_COND_RES_F2, "cond_res_f2"},
-    {ETM4_PKT_I_COND_RES_F3, "cond_res_f3"}, {ETM4_PKT_I_COND_RES_F4, "cond_res_f4"},
-    {ETM4_PKT_I_EVENT, "event"}, {ETM4_PKT_I_CTXT, "context"},
-    {ETM4_PKT_I_ADDR_CTXT_L_32IS0, "addr_ctxt_l_32is0"}, {ETM4_PKT_I_ADDR_CTXT_L_32IS1, "addr_ctxt_l_32is1"},
-    {ETM4_PKT_I_ADDR_CTXT_L_64IS0, "addr_ctxt_l_64is0"}, {ETM4_PKT_I_ADDR_CTXT_L_64IS1, "addr_ctxt_l_64is1"},
-    {ETM4_PKT_I_ADDR_MATCH, "addr_match"}, {ETM4_PKT_I_ADDR_S_IS0, "addr_s_is0"},
-    {ETM4_PKT_I_ADDR_S_IS1, "addr_s_is1"}, {ETM4_PKT_I_ADDR_L_32IS0, "addr_l_32is0"},
-    {ETM4_PKT_I_ADDR_L_32IS1, "addr_l_32is1"}, {ETM4_PKT_I_ADDR_L_64IS0, "addr_l_64is0"},
-    {ETM4_PKT_I_ADDR_L_64IS1, "addr_l_64is1"}, {ETM4_PKT_I_Q, "q"},
-    {ETM4_PKT_I_ATOM_F1, "atom_f1"}, {ETM4_PKT_I_ATOM_F2, "atom_f2"}, {ETM4_PKT_I_ATOM_F3, "atom_f3"},
-    {ETM4_PKT_I_ATOM_F4, "atom_f4"}, {ETM4_PKT_I_ATOM_F5, "atom_f5"}, {ETM4_PKT_I_ATOM_F6, "atom_f6"},
-    {ETM4_PKT_I_TS_MARKER, "ts_marker"}, {ETM4_PKT_I_FUNC_RET, "func_ret"},
-    {ETM4_PKT_I_NUM_DS_MKR, "num_ds_mkr"}, {ETM4_PKT_I_UNNUM_DS_MKR, "unnum_ds_mkr"},
-    {ETM4_PKT_I_ASYNC, "async"},
+    {ETM4_PKT_I_TRACE_INFO, "I_TRACE_INFO"}, {ETM4_PKT_I_TRACE_ON, "I_TRACE_ON"},
+    {ETM4_PKT_I_TIMESTAMP, "I_TIMESTAMP"}, {ETM4_PKT_I_IGNORE, "I_IGNORE"},
+    {ETM4_PKT_I_DISCARD, "I_DISCARD"}, {ETM4_PKT_I_OVERFLOW, "I_OVERFLOW"},
+    {ETM4_PKT_I_EXCEPT, "I_EXCEPT"}, {ETM4_PKT_I_EXCEPT_RTN, "I_EXCEPT_RTN"},
+    {ETM4_PKT_I_CCNT_F1, "I_CCNT_F1"}, {ETM4_PKT_I_CCNT_F2, "I_CCNT_F2"}, {ETM4_PKT_I_CCNT_F3, "I_CCNT_F3"},
+    {ETM4_PKT_I_COMMIT, "I_COMMIT"}, {ETM4_PKT_I_MISPREDICT, "I_MISPREDICT"},
+    {ETM4_PKT_I_CANCEL_F1, "I_CANCEL_F1"}, {ETM4_PKT_I_CANCEL_F1_MISPRED, "I_CANCEL_F1_MISPRED"},
+    {ETM4_PKT_I_CANCEL_F2, "I_CANCEL_F2"}, {ETM4_PKT_I_CANCEL_F3, "I_CANCEL_F3"},
+    {ETM4_PKT_I_COND_I_F1, "I_COND_I_F1"}, {ETM4_PKT_I_COND_I_F2, "I_COND_I_F2"},
+    {ETM4_PKT_I_COND_I_F3, "I_COND_I_F3"}, {ETM4_PKT_I_COND_FLUSH, "I_COND_FLUSH"},
+    {ETM4_PKT_I_COND_RES_F1, "I_COND_RES_F1"}, {ETM4_PKT_I_COND_RES_F2, "I_COND_RES_F2"},
+    {ETM4_PKT_I_COND_RES_F3, "I_COND_RES_F3"}, {ETM4_PKT_I_COND_RES_F4, "I_COND_RES_F4"},
+    {ETM4_PKT_I_EVENT, "I_EVENT"}, {ETM4_PKT_I_CTXT, "I_CTXT"},
+    {ETM4_PKT_I_ADDR_CTXT_L_32IS0, "I_ADDR_CTXT_L_32IS0"}, {ETM4_PKT_I_ADDR_CTXT_L_32IS1, "I_ADDR_CTXT_L_32IS1"},
+    {ETM4_PKT_I_ADDR_CTXT_L_64IS0, "I_ADDR_CTXT_L_64IS0"}, {ETM4_PKT_I_ADDR_CTXT_L_64IS1, "I_ADDR_CTXT_L_64IS1"},
+    {ETM4_PKT_I_ADDR_MATCH, "I_ADDR_MATCH"}, {ETM4_PKT_I_ADDR_S_IS0, "I_ADDR_S_IS0"},
+    {ETM4_PKT_I_ADDR_S_IS1, "I_ADDR_S_IS1"}, {ETM4_PKT_I_ADDR_L_32IS0, "I_ADDR_L_32IS0"},
+    {ETM4_PKT_I_ADDR_L_32IS1, "I_ADDR_L_32IS1"}, {ETM4_PKT_I_ADDR_L_64IS0, "I_ADDR_L_64IS0"},
+    {ETM4_PKT_I_ADDR_L_64IS1, "I_ADDR_L_64IS1"}, {ETM4_PKT_I_Q, "I_Q"},
+    {ETM4_PKT_I_ATOM_F1, "I_ATOM_F1"}, {ETM4_PKT_I_ATOM_F2, "I_ATOM_F2"}, {ETM4_PKT_I_ATOM_F3, "I_ATOM_F3"},
+    {ETM4_PKT_I_ATOM_F4, "I_ATOM_F4"}, {ETM4_PKT_I_ATOM_F5, "I_ATOM_F5"}, {ETM4_PKT_I_ATOM_F6, "I_ATOM_F6"},
+    {ETM4_PKT_I_TS_MARKER, "I_TS_MARKER"}, {ETM4_PKT_I_FUNC_RET, "I_FUNC_RET"},
+    {ETM4_PKT_I_NUM_DS_MKR, "I_NUM_DS_MKR"}, {ETM4_PKT_I_UNNUM_DS_MKR, "I_UNNUM_DS_MKR"},
+    {ETM4_PKT_I_ASYNC, "I_ASYNC"},
   };
   for (const auto& entry : names) {
     ocsd_etmv4_i_pkt value{};
@@ -103,16 +103,16 @@ TEST_F(EtmRecordMapperTest, AppendixNamesKeepFormatVariantsDistinct)
     EXPECT_EQ(packet(value).packet, entry.second);
   }
   const std::pair<ocsd_etmv3_pkt_type, const char*> names3[]{
-    {ETM3_PKT_A_SYNC, "async"}, {ETM3_PKT_BRANCH_ADDRESS, "branch_address"},
-    {ETM3_PKT_I_SYNC, "i_sync"}, {ETM3_PKT_I_SYNC_CYCLE, "i_sync_cycle"},
-    {ETM3_PKT_P_HDR, "p_hdr"}, {ETM3_PKT_CYCLE_COUNT, "cycle_count"},
-    {ETM3_PKT_TRIGGER, "trigger"}, {ETM3_PKT_CONTEXT_ID, "context_id"},
-    {ETM3_PKT_VMID, "vmid"}, {ETM3_PKT_EXCEPTION_EXIT, "exception_exit"},
-    {ETM3_PKT_TIMESTAMP, "timestamp"}, {ETM3_PKT_IGNORE, "ignore"},
-    {ETM3_PKT_STORE_FAIL, "store_fail"}, {ETM3_PKT_OOO_DATA, "ooo_data"},
-    {ETM3_PKT_OOO_ADDR_PLC, "ooo_addr_plc"}, {ETM3_PKT_NORM_DATA, "norm_data"},
-    {ETM3_PKT_DATA_SUPPRESSED, "data_suppressed"}, {ETM3_PKT_VAL_NOT_TRACED, "val_not_traced"},
-    {ETM3_PKT_EXCEPTION_ENTRY, "exception_entry"},
+    {ETM3_PKT_A_SYNC, "A_SYNC"}, {ETM3_PKT_BRANCH_ADDRESS, "BRANCH_ADDRESS"},
+    {ETM3_PKT_I_SYNC, "I_SYNC"}, {ETM3_PKT_I_SYNC_CYCLE, "I_SYNC_CYCLE"},
+    {ETM3_PKT_P_HDR, "P_HDR"}, {ETM3_PKT_CYCLE_COUNT, "CYCLE_COUNT"},
+    {ETM3_PKT_TRIGGER, "TRIGGER"}, {ETM3_PKT_CONTEXT_ID, "CONTEXT_ID"},
+    {ETM3_PKT_VMID, "VMID"}, {ETM3_PKT_EXCEPTION_EXIT, "EXCEPTION_EXIT"},
+    {ETM3_PKT_TIMESTAMP, "TIMESTAMP"}, {ETM3_PKT_IGNORE, "IGNORE"},
+    {ETM3_PKT_STORE_FAIL, "STORE_FAIL"}, {ETM3_PKT_OOO_DATA, "OOO_DATA"},
+    {ETM3_PKT_OOO_ADDR_PLC, "OOO_ADDR_PLC"}, {ETM3_PKT_NORM_DATA, "NORM_DATA"},
+    {ETM3_PKT_DATA_SUPPRESSED, "DATA_SUPPRESSED"}, {ETM3_PKT_VAL_NOT_TRACED, "VAL_NOT_TRACED"},
+    {ETM3_PKT_EXCEPTION_ENTRY, "EXCEPTION_ENTRY"},
   };
   for (const auto& entry : names3) {
     ocsd_etmv3_pkt value{};
@@ -482,7 +482,7 @@ TEST_F(EtmRecordMapperTest, PartialTimestampsDoNotClaimAnEstablishedAbsoluteValu
   value.pkt_valid.bits.ts_valid = 1U;
   auto event = packet(value);
   EXPECT_FALSE(event.value);
-  EXPECT_EQ(field(event, "packet.ts.timestamp"), "0x1234");
+  EXPECT_EQ(field(event, "packet.ts.timestamp"), "0x34");
   EXPECT_EQ(field(event, "timestamp_complete"), "unknown");
   value.ts.bits_changed = 64U;
   event = packet(value);
@@ -497,29 +497,24 @@ TEST_F(EtmRecordMapperTest, PartialTimestampsDoNotClaimAnEstablishedAbsoluteValu
   EXPECT_EQ(packet(value3).value, 0x1234U);
 }
 
-TEST_F(EtmRecordMapperTest, GenericRangesExposeFinalFlagsOnlyOnKnownPaths)
+TEST_F(EtmRecordMapperTest, GenericRangesKeepEndpointFlagsInternal)
 {
-  ocsd_generic_trace_elem value{};
-  value.elem_type = OCSD_GEN_TRC_ELEM_INSTR_RANGE;
-  value.st_addr = 0x1000U;
-  value.en_addr = 0x1006U;
-  value.num_instr_range = 2U;
-  value.last_instr_exec = 1U;
-  value.last_instr_sz = 4U;
-  value.last_instr_cond = 1U;
-  auto event = EtmRecordMapper::element(EtmCore::CortexM4, value);
-  EXPECT_EQ(event.pc, 0x1000U);
-  EXPECT_EQ(event.address, 0x1006U);
-  EXPECT_EQ(field(event, "element.num_instr_range"), "2");
-  EXPECT_EQ(field(event, "last_executed"), "1");
-  EXPECT_EQ(field(event, "last_size"), "4");
-  EXPECT_TRUE(event.execution.empty());
-  value.elem_type = OCSD_GEN_TRC_ELEM_I_RANGE_NOPATH;
-  event = EtmRecordMapper::element(EtmCore::CortexM4, value);
-  EXPECT_EQ(event.pc, 0x1000U);
-  EXPECT_EQ(event.address, 0x1006U);
-  EXPECT_FALSE(field(event, "last_executed"));
-  EXPECT_FALSE(field(event, "last_size"));
+  for (const auto type : {OCSD_GEN_TRC_ELEM_INSTR_RANGE, OCSD_GEN_TRC_ELEM_I_RANGE_NOPATH}) {
+    ocsd_generic_trace_elem value{};
+    value.elem_type = type;
+    value.st_addr = 0x1000U;
+    value.en_addr = 0x1006U;
+    value.num_instr_range = 2U;
+    value.last_instr_exec = 1U;
+    value.last_instr_sz = 4U;
+    value.last_instr_cond = 1U;
+    const auto event = EtmRecordMapper::element(EtmCore::CortexM4, value);
+    EXPECT_EQ(event.pc, 0x1000U);
+    EXPECT_EQ(event.address, 0x1006U);
+    EXPECT_EQ(event.fields.size(), 1U);
+    EXPECT_EQ(field(event, "element.num_instr_range"), "2");
+    EXPECT_FALSE(event.opcode);
+  }
 }
 
 TEST_F(EtmRecordMapperTest, EventMasksAndFailedMemorySpacesAreNotExceptionIndices)
@@ -558,7 +553,7 @@ TEST_F(EtmRecordMapperTest, EotCopiesExactPendingStateAndClearsAllInstructionPay
   pending.pending_ranges = 9U;
   pending.pending_exception_returns = 9U;
   expectNoInstructionPayload(event);
-  EXPECT_EQ(event.packet, "eo_trace");
+  EXPECT_EQ(event.packet, "EO_TRACE");
   EXPECT_EQ(field(event, "reason"), "end_of_trace");
   EXPECT_EQ(field(event, "unresolved"), "1");
   EXPECT_EQ(field(event, "unresolved_reason"), "etmv3_cancel_lookahead_missing");
@@ -593,7 +588,7 @@ TEST_F(EtmRecordMapperTest, NoSyncDiscardRetainsCauseWithoutBecomingAParserError
   value.unsync_eot_info = UNSYNC_DISCARD;
   value.has_ts = 1U;
   const auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-  EXPECT_EQ(event.packet, "no_sync");
+  EXPECT_EQ(event.packet, "NO_SYNC");
   EXPECT_EQ(field(event, "reason"), "discard");
   EXPECT_FALSE(EtmRecordMapper::isStatus(event));
   EXPECT_FALSE(EtmRecordMapper::isError(event));
@@ -613,7 +608,7 @@ TEST_F(EtmRecordMapperTest, M4InstructionSyncKeepsSupplementaryAddressSeparate)
   value.isync_info.has_cycle_count = 1U;
   value.cycle_count = 73U;
   auto event = packet(value);
-  EXPECT_EQ(event.packet, "i_sync_cycle");
+  EXPECT_EQ(event.packet, "I_SYNC_CYCLE");
   EXPECT_EQ(event.address, 0x1000U);
   EXPECT_FALSE(event.pc);
   EXPECT_FALSE(event.value);
@@ -722,7 +717,7 @@ TEST_F(EtmRecordMapperTest, M7ContextPreservesValidVirtualMachineAndExceptionLev
   generic.context.el_valid = 1U;
   generic.context.exception_level = ocsd_EL1;
   event = EtmRecordMapper::element(EtmCore::CortexM7, generic);
-  EXPECT_EQ(event.packet, "pe_context");
+  EXPECT_EQ(event.packet, "PE_CONTEXT");
   EXPECT_EQ(field(event, "element.context.vmid"), "0xface");
   EXPECT_EQ(field(event, "element.context.exception_level"), "1");
   EXPECT_FALSE(field(event, "element.context.context_id"));
@@ -824,7 +819,7 @@ TEST_F(EtmRecordMapperTest, GenericTimingRecordsRetainAssociationWithoutDuplicat
   value.timestamp = 0x123456789abcdef0ULL;
   value.has_ts = 1U;
   auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-  EXPECT_EQ(event.packet, "timestamp");
+  EXPECT_EQ(event.packet, "TIMESTAMP");
   EXPECT_EQ(event.value, 0x123456789abcdef0ULL);
   EXPECT_EQ(field(event, "timing_domain"), "trace_timestamp");
   EXPECT_EQ(field(event, "timing_association"), "preceding_elements");
@@ -837,7 +832,7 @@ TEST_F(EtmRecordMapperTest, GenericTimingRecordsRetainAssociationWithoutDuplicat
   value.has_cc = 1U;
   value.cycle_count = 73U;
   event = EtmRecordMapper::element(EtmCore::CortexM4, value);
-  EXPECT_EQ(event.packet, "cycle_count");
+  EXPECT_EQ(event.packet, "CYCLE_COUNT");
   EXPECT_EQ(event.value, 73U);
   EXPECT_EQ(field(event, "timing_domain"), "source_cycles");
   EXPECT_EQ(field(event, "timing_association"), "preceding_instruction_range");
@@ -862,7 +857,7 @@ TEST_F(EtmRecordMapperTest, AssociatedTimingAndFrequencyChangeDoNotReplaceEventS
   value.cycle_count = 73U;
   value.cpu_freq_change = 1U;
   const auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-  EXPECT_EQ(event.packet, "event");
+  EXPECT_EQ(event.packet, "EVENT");
   expectNoInstructionPayload(event);
   EXPECT_EQ(field(event, "element.trace_event.ev_type"), "1");
   EXPECT_FALSE(field(event, "element.trace_event.ev_number"));
@@ -890,7 +885,7 @@ TEST_F(EtmRecordMapperTest, GenericDiscontinuitiesRetainDistinctReasonsWithoutSt
       value.has_ts = 1U;
       value.timestamp = 99U;
       const auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-      EXPECT_EQ(event.packet, type == OCSD_GEN_TRC_ELEM_NO_SYNC ? "no_sync" : "eo_trace");
+      EXPECT_EQ(event.packet, type == OCSD_GEN_TRC_ELEM_NO_SYNC ? "NO_SYNC" : "EO_TRACE");
       EXPECT_EQ(field(event, "reason"), entry.second);
       expectNoInstructionPayload(event);
       EXPECT_FALSE(field(event, "element.timestamp"));
@@ -910,7 +905,7 @@ TEST_F(EtmRecordMapperTest, TraceStartReasonsRemainDistinctFromSynchronizationEv
     value.elem_type = OCSD_GEN_TRC_ELEM_TRACE_ON;
     value.trace_on_reason = entry.first;
     const auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-    EXPECT_EQ(event.packet, "trace_on");
+    EXPECT_EQ(event.packet, "TRACE_ON");
     EXPECT_EQ(field(event, "reason"), entry.second);
     expectNoInstructionPayload(event);
     EXPECT_FALSE(EtmRecordMapper::isError(event));
@@ -927,20 +922,57 @@ TEST_F(EtmRecordMapperTest, GenericMarkersAndUnknownAddressesDoNotInventInstruct
   value.st_addr = 0x1000U;
   value.en_addr = 0x2000U;
   auto event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-  EXPECT_EQ(event.packet, "sync_marker");
+  EXPECT_EQ(event.packet, "SYNC_MARKER");
   EXPECT_EQ(field(event, "element.sync_marker.type"), "0");
   EXPECT_EQ(field(event, "element.sync_marker.value"), "42");
   expectNoInstructionPayload(event);
   value.elem_type = OCSD_GEN_TRC_ELEM_ADDR_UNKNOWN;
   event = EtmRecordMapper::element(EtmCore::CortexM4, value);
-  EXPECT_EQ(event.packet, "addr_unknown");
+  EXPECT_EQ(event.packet, "ADDR_UNKNOWN");
   EXPECT_EQ(field(event, "reason"), "address_unknown");
   EXPECT_FALSE(field(event, "element.sync_marker.value"));
   expectNoInstructionPayload(event);
   value.elem_type = OCSD_GEN_TRC_ELEM_UNKNOWN;
   event = EtmRecordMapper::element(EtmCore::CortexM7, value);
-  EXPECT_EQ(event.packet, "unknown");
+  EXPECT_EQ(event.packet, "UNKNOWN");
   EXPECT_EQ(field(event, "reason"), "unknown_element");
   EXPECT_FALSE(field(event, "element.sync_marker.value"));
   expectNoInstructionPayload(event);
+}
+
+TEST_F(EtmRecordMapperTest, TimestampValidityIsSourceLocalAndLostOnStatusOrOverflow)
+{
+  EtmRecordMapper::TimestampState a{48U}, b{64U};
+  ocsd_etmv4_i_pkt value{};
+  value.type = ETM4_PKT_I_TIMESTAMP;
+  value.ts.timestamp = 0x123456789abcULL;
+  value.ts.bits_changed = 49U;
+  value.pkt_valid.bits.ts_valid = 1U;
+  auto decode = [&](auto& state) {
+    return EtmRecordMapper::packet(EtmCore::CortexM7, value, 0U, nullptr, &state);
+  };
+  EXPECT_EQ(decode(a).value, value.ts.timestamp);
+  EXPECT_FALSE(decode(b).value);
+  value.ts.bits_changed = 7U;
+  EXPECT_EQ(decode(a).value, value.ts.timestamp);
+  EXPECT_FALSE(decode(b).value);
+  for (auto type : {ETM4_PKT_I_OVERFLOW, ETM4_PKT_I_NOTSYNC, ETM4_PKT_I_BAD_SEQUENCE}) {
+    value.type = type;
+    decode(a);
+    value.type = ETM4_PKT_I_TIMESTAMP;
+    EXPECT_FALSE(decode(a).value);
+    value.ts.bits_changed = 64U;
+    EXPECT_EQ(decode(a).value, value.ts.timestamp);
+    value.ts.bits_changed = 7U;
+  }
+
+  ocsd_etmv3_pkt m4{};
+  m4.type = ETM3_PKT_I_SYNC_CYCLE;
+  m4.isync_info.reason = iSync_TraceRestartAfterOverflow;
+  EXPECT_EQ(EtmRecordMapper::packet(EtmCore::CortexM4, m4, 0U, nullptr, &a).index, 2U);
+  EXPECT_FALSE(a.complete);
+  m4.type = ETM3_PKT_TIMESTAMP;
+  m4.ts_update_bits = 48U;
+  m4.timestamp = 4096U;
+  EXPECT_EQ(EtmRecordMapper::packet(EtmCore::CortexM4, m4, 0U, nullptr, &a).value, 4096U);
 }

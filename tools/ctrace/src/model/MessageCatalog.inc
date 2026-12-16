@@ -463,6 +463,10 @@ CTRACE_MESSAGE(TraceSetupAttachRawFrameMonitor,
     "failed to attach OpenCSD raw frame monitor",
     "OpenCSD initialization failed")
 
+CTRACE_MESSAGE(TraceSetupFilterFrameIds,
+    "failed to filter OpenCSD trace channels",
+    "OpenCSD initialization failed")
+
 CTRACE_MESSAGE(TraceSetupDecoderComponent,
     "OpenCSD decoder component is not initialized",
     "OpenCSD initialization failed")
@@ -723,6 +727,16 @@ CTRACE_MESSAGE(MessageArgumentCountMismatch, "incorrect message argument count",
 CTRACE_MESSAGE(TraceRunImageTypeUnsupported, "unsupported instruction image type '{0}'; expected elf or hex", nullptr)
 CTRACE_MESSAGE(TraceRunReadOnlyMaskForbidden, "read-only capability registers must not declare 'mask'", nullptr)
 CTRACE_MESSAGE(TraceRunPacketUnsupportedType, "'packet' selectors require type 'etmv3' or 'etmv4'", nullptr)
+CTRACE_MESSAGE(TraceRunDisableMissing, "missing required 'ctrace-disable' for ETM trace", nullptr)
+CTRACE_MESSAGE(TraceRunPacketInvalid, "unknown {0} packet '{1}' in ref '{2}'", nullptr)
+CTRACE_MESSAGE(TraceRunTriggerIndexForbidden, "sink-level 'trigger' references must not declare 'index'", nullptr)
+CTRACE_MESSAGE(TraceRunStartV3, "invalid 'packet' or 'index' for etmv3 ref '{0}', expected packet [I_SYNC, I_SYNC_CYCLE] and index 1", nullptr)
+CTRACE_MESSAGE(TraceRunStartV4, "invalid 'packet' or 'index' for etmv4 ref '{0}', expected packet I_TRACE_ON without an index", nullptr)
+CTRACE_MESSAGE(TraceRunStop, "invalid 'packet' or 'index' for ref '{0}', expected no packet or index", nullptr)
+CTRACE_MESSAGE(TraceRunHaltV3, "invalid 'packet' or 'index' for etmv3 ref '{0}', expected packet TRIGGER without an index", nullptr)
+CTRACE_MESSAGE(TraceRunHaltV4, "invalid 'packet' or 'index' for etmv4 ref '{0}', expected packet I_EVENT and index 0", nullptr)
+CTRACE_MESSAGE(TraceRunPacketIndex, "invalid 'packet' or 'index' for ref '{0}', expected an I-Sync reason or event number from 0 to 3", nullptr)
+CTRACE_MESSAGE(TraceRunIndexEmpty, "'index' must be an unsigned integer or a nonempty list of unsigned integers", nullptr)
 CTRACE_MESSAGE(TraceRunRequiredScalar, "missing required nonempty '{0}' scalar in trace-run metadata", nullptr)
 CTRACE_MESSAGE(TraceRunProcessorRequired, "'{0}' requires explicit 'pname' in a multi-processor trace run", nullptr)
 CTRACE_MESSAGE(EtmRegisterNotCapability, "writable ETM register '{0}' belongs in 'ctrace-disable' or 'ctrace-refs', not 'ctrace-caps'", nullptr)
@@ -741,19 +755,22 @@ CTRACE_MESSAGE(EtmStreamRequired, "ETM references require 'stream'", nullptr)
 CTRACE_MESSAGE(EtmFormattedRequired, "ETM sources require formatted trace input", nullptr)
 CTRACE_MESSAGE(EtmSourceConflict, "ATB trace ID {0} is assigned to conflicting or duplicate ETM sources", nullptr)
 
-CTRACE_MESSAGE(CliEtmOutputInvalid, "unsupported ETM output mode '{0}'; expected instructions or packets", nullptr)
-CTRACE_MESSAGE(CliEtmOutputRequiresCsv, "--etm-output requires --csv or --all", nullptr)
-CTRACE_MESSAGE(CliCrcInvalid, "--crc requires exactly eight hexadecimal digits, optionally prefixed by 0x", nullptr)
-CTRACE_MESSAGE(CliCrcPackets, "--crc cannot be used with --etm-output packets", nullptr)
+CTRACE_MESSAGE(CliEtmOutputInvalid, "unsupported ETM output mode '{0}'; expected pc or packets", nullptr)
+CTRACE_MESSAGE(CliEtmOutputRequiresCsv, "--instructions requires --csv or --all", nullptr)
 CTRACE_MESSAGE(CtfEtmUnsupported, "CTF output does not support selected ETM sources", nullptr)
-CTRACE_MESSAGE(CsvEtmModeRequired, "ETM records require a configured ETM CSV schema", nullptr)
 
-CTRACE_MESSAGE(EtmNoImage, "No instruction image for source; using packet fallback", nullptr)
-CTRACE_MESSAGE(EtmImageGap, "Instruction image gap; using packet fallback until reconstruction resumes", nullptr)
+CTRACE_MESSAGE(EtmNoImage, "No instruction image for ETM stream {0}", nullptr)
+CTRACE_MESSAGE(EtmImageGap, "Instruction image gap; using packet fallback until reconstruction resumes",
+    "Instruction image gap (packet fallback)")
 CTRACE_MESSAGE(EtmNoSync, "ETM payload received without usable synchronization", nullptr)
 CTRACE_MESSAGE(EtmInitialNotSync, "Skipped initial unsynchronized ETM payload", nullptr)
-CTRACE_MESSAGE(EtmUnresolvedTail, "Instruction trace ends with unresolved reconstruction state", nullptr)
-CTRACE_MESSAGE(EtmTerminalDiscard, "Instruction trace ends with a valid discard discontinuity", nullptr)
+CTRACE_MESSAGE(EtmUnresolvedTail, "Instruction trace ends with unresolved reconstruction state",
+    "Incomplete reconstruction at end of trace")
+CTRACE_MESSAGE(EtmTerminalDiscard, "Instruction trace ends with a valid discard discontinuity",
+    "Trace discontinuity (DISCARD)")
+CTRACE_MESSAGE(EtmSyncBadPacket, "Lost synchronization after an invalid packet", nullptr)
+CTRACE_MESSAGE(EtmSyncBadImage, "Lost synchronization due to a code image mismatch", nullptr)
+CTRACE_MESSAGE(EtmSyncReset, "ETM decoder reset", nullptr)
 CTRACE_MESSAGE(EtmInvalidPacket, "Invalid or incomplete ETM packet: {0}", nullptr)
 CTRACE_MESSAGE(EtmMalformedPacketStatus, "Malformed ETM packet reported by the packet monitor", nullptr)
 CTRACE_MESSAGE(EtmRecoveryResumed,
@@ -762,7 +779,6 @@ CTRACE_MESSAGE(EtmRecoveryResumed,
 CTRACE_MESSAGE(EtmRecoveryUnresolved,
     "ETM source did not regain complete synchronization after error at offset {0}",
     "No ETM resync before EOF")
-CTRACE_MESSAGE(EtmCrcSingleImage, "--crc requires exactly one selected instruction image", nullptr)
 CTRACE_MESSAGE(EtmRecordOrder, "ETM generic elements have inconsistent protocol ordering", nullptr)
 
 CTRACE_MESSAGE(EtmSpoolCreate, "Unable to create instruction-trace spool", nullptr)
@@ -827,7 +843,6 @@ CTRACE_MESSAGE(CodeImageSize, "Cannot determine a supported size for code image 
 CTRACE_MESSAGE(CodeImageRead, "Cannot read complete code image '{0}'", nullptr)
 CTRACE_MESSAGE(CodeImageSizeChanged, "Code image changed size while reading '{0}'", nullptr)
 CTRACE_MESSAGE(CodeImageOverlap, "Conflicting code-image overlap at {0} while loading '{1}'", nullptr)
-CTRACE_MESSAGE(CodeImageCrcMismatch, "CRC32 mismatch for code image '{0}'", nullptr)
 CTRACE_MESSAGE(CodeImageNullDestination, "Code-image read destination cannot be null", nullptr)
 CTRACE_MESSAGE(EtmInstructionRangeTypeInvalid, "Invalid instruction range type or ISA", nullptr)
 CTRACE_MESSAGE(EtmInstructionRangeBoundsInvalid, "Invalid instruction range bounds, count or final size", nullptr)

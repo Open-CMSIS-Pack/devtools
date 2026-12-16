@@ -49,7 +49,7 @@ public:
 
 private:
   /** @brief Loads only selected image formats before output startup, once per processor. */
-  std::vector<EtmDecodeSource> prepareEtmSources() const;
+  std::vector<EtmDecodeSource> prepareEtmSources(std::vector<std::uint8_t>& excluded) const;
 
   CliOptions m_options;
   TraceRunInputDescriptor m_input;

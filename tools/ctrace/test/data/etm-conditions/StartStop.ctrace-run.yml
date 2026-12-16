@@ -1,0 +1,58 @@
+# Synthetic ETMv3 input. The test supplies two Thumb NOPs in image.hex and a TB capture.
+ctrace-run:
+  generated-by: ctrace synthetic ETMv3 start/stop fixture
+  ctrace-setup:
+    - pname: CM4
+      instructions:
+        start: [{location: 0x1000, access: X, size: 4}]
+        stop: [{location: 0x1004, access: X, size: 4}]
+  ctrace-disable:
+  ctrace-caps:
+    - pname: CM4
+      core: CM4
+      regs:
+        - {name: ETMv3_ETMIDR, value: 0x4114f250}
+        - {name: ETMv3_ETMCCER, value: 0x18541800}
+  ctrace-images:
+    - {file: image.hex, type: hex, pname: CM4}
+  ctrace-refs:
+    - ref: CM4/instructions
+      type: etmv3
+      pname: CM4
+      stream: 0x22
+      regs:
+        - {name: ETMv3_ETMCR, value: 0x810}
+        - {name: ETMv3_ETMTRACEIDR, value: 0x22}
+    - ref: CM4/instructions:start#0
+      type: dwt
+      pname: CM4
+      index: 0
+      regs:
+        - {name: DWT_COMP0, value: 0x1000}
+        - {name: DWT_MASK0, value: 2}
+        - {name: DWT_FUNCTION0, value: 8}
+    - ref: CM4/instructions:start#0
+      type: etmv3
+      pname: CM4
+      stream: 0x22
+      packet: [I_SYNC, I_SYNC_CYCLE]
+      index: 1
+      regs:
+        - {name: ETMv3_ETMTEEVR, value: 0x6f}
+        - {name: ETMv3_ETMTECR1, value: 0x02000000}
+        - {name: ETMv3_ETMSR, value: 0, mask: 4}
+        - {name: ETMv3_ETMTESSEICR, value: 1, mask: 1}
+    - ref: CM4/instructions:stop#0
+      type: dwt
+      pname: CM4
+      index: 1
+      regs:
+        - {name: DWT_COMP1, value: 0x1004}
+        - {name: DWT_MASK1, value: 2}
+        - {name: DWT_FUNCTION1, value: 8}
+    - ref: CM4/instructions:stop#0
+      type: etmv3
+      pname: CM4
+      stream: 0x22
+      regs:
+        - {name: ETMv3_ETMTESSEICR, value: 0x20000, mask: 0x20000}

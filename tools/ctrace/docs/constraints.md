@@ -29,9 +29,12 @@ configuration with trace communication, separate from trace-source setup.
   masks on one route produce one Warning and disable that route's optional received-on-disabled-channel check. An ITM
   reference without `index` values is valid and contributes no source events. The `index` field accepts a scalar or
   array of ITM channel or DWT comparator numbers. Unconsumed fields are ignored without validation or diagnostics.
+- Runs with `etmv3`, `etmv4` or `trigger` references require `ctrace-disable`, which may be empty.
+  The reader checks ETM packet names and the [condition selectors](instruction-trace-design.md#capture-settings-in-ctraceyml).
+  It keeps `generated-by` and `symbol-file` for provenance. Only `ctrace-images` supplies code images.
 - DWT data metadata comes from reference-level `address`, `size`, and `data-type`. When reference `size` is absent,
-  the referenced `ctrace-setup.data.size` supplies it. DWT instruction-control references may bind a processor stream
-  but do not create decoded data-source routes.
+  the referenced `ctrace-setup.data.size` supplies it. DWT start, stop and halt conditions without `stream` program
+  comparators only. An explicit `stream` selects an ITM route for DWT match packets.
 - Backend-specific requirements and failures remain independent; requesting CTF must not disable otherwise valid CSV
   output, or vice versa.
 
@@ -70,13 +73,14 @@ configuration with trace communication, separate from trace-source setup.
 - Generated `ctrace-refs.stream` values are the routing authority. Processor `itm` references using a `[pname/]itm`
   path are the preferred route anchors. For compatibility with current pyTS output, only these reference-type and
   `[pname/]feature` pairs may establish a route without that anchor, and only when the reference supplies `stream`:
-  `dwt` with a resolved `data#<index>`, `timestamps`, or `synchronization`; `itm` with `timestamps`; `exception` with
+  `dwt` with a resolved `data#<index>`, start, stop or halt condition, `timestamps`, or `synchronization`;
+  `itm` with `timestamps`; `exception` with
   `exceptions`; `event` or `pmu` with `events#<index>`; and `pcsample` with `pcsampling`. The optional `pname/` prefix
   is one path segment; nested feature paths are not fallbacks. `overflow`/`overflow` and `global_ts`/`timesync` may
   describe an established route but cannot establish one. A copied or enriched `ctrace-setup.itm.atbid` is tolerated
   but never creates, changes, or invalidates a route.
-- Configured architectural Trace Bus IDs are restricted to `1` through `111` and bind one supported ITM protocol
-  route each. DWT and PMU data travel on that processor's ITM route rather than creating separate decoders.
+- Configured architectural Trace Bus IDs are restricted to `1` through `111` and bind one ITM or ETM route each.
+  DWT and PMU data travel on that processor's ITM route. Sink `trigger` references have no stream ID.
 - Unformatted input has one synthetic route with no architectural Trace Bus ID. OpenCSD channel `0`, public stream
   selector `0`, and CTF stream-class ID `0` are compatibility representations of that route, not configured ATB ID 0.
 - Formatted ID `0` is NULL/padding and creates no route, semantic event, CTF stream, or Trace Compass lane. A normal
@@ -133,11 +137,16 @@ configuration with trace communication, separate from trace-source setup.
   even with one input; legacy `<set>.ctf` bundles and old per-channel XML files are not reused, migrated, or removed.
   Aligning the intentional CTF path change with the published
   CTF specification remains [follow-up work](todo.md#inputs-and-time-correlation).
-- CSV remains one combined file per input in sink callback order, not a global raw-input or chronological order across
-  routes. The unformatted route has an empty `stream` field; formatted routes expose their architectural IDs.
-  Type and stream filters affect output, not decoding or diagnostic reporting. The seventh CSV column is `address`,
-  matching the published CMSIS-Toolbox
-  [CSV schema](https://open-cmsis-pack.github.io/cmsis-toolbox/Experimental-Features/#csv-format).
+- All inputs and modes use one [ten-column CSV](instruction-trace-design.md#csv-format) per channel.
+  `packet`, `index`, `address` and `opcode` occupy columns 4, 5, 8 and 9. Preserve source order
+  without inferring chronological order across independent clocks.
+- Apply type and stream selection before opening ETM images and again to each output row. Inactive ETM
+  IDs produce no warnings or skipped-byte rows. Preserve shared framing diagnostics and unknown IDs.
+  In validation-only mode all configured sources remain active.
+- Only selected PC reconstruction requires a code image. Missing images are errors. Unmapped bytes in
+  a loaded image cause temporary packet output. Event-only sources use packet synchronization in both modes.
+- ETM halt requests are streamless. Any explicit stream selection excludes them. Their original protocol
+  records and complete global timestamps retain their source IDs. ETM and triggers are CSV-only.
 - Byte-skip annotations are retained in CSV regardless of `--type` or `--stream`: `type` is `info`, `note` contains
   `N bytes skipped: reason`, and `stream` is the observed formatter ID when known, including
   `0` or `127`. All other fields are empty. `info` is an input annotation, not a new CLI type selector. No annotation
@@ -177,7 +186,7 @@ configuration with trace communication, separate from trace-source setup.
   because the supported reader cannot establish its combined event order. Separate single-clock bundles can all
   contribute to one XML; their UUID-scoped states remain separate. Neither correlation nor timestamp rebasing is
   inferred between those bundles, even when frequencies or processor labels match.
-- CLI decoder warnings and errors remain observable regardless of output filtering. Ordinary route-bound CSV
+- Warnings and errors from active decoders remain visible on the CLI. Ordinary route-bound CSV
   diagnostics follow the stream filter and use the `error` type selector, including warning-severity issues. The
   published CSV schema defines no `warning` type or severity column. A recoverable protocol error may be published
   with selected route-bound error/data-loss events even though its Error diagnostic makes the invocation fail.

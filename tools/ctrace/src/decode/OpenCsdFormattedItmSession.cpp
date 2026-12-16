@@ -21,6 +21,7 @@
 #include "opencsd/itm/trc_pkt_elem_itm.h"
 #include "opencsd/itm/trc_pkt_types_itm.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -264,7 +265,8 @@ private:
 };
 
 std::vector<TraceRouteIdentity>
-OpenCsdFormattedItmSession::validateRoutes(std::vector<TraceRouteIdentity>&& routes)
+OpenCsdFormattedItmSession::validateRoutes(std::vector<TraceRouteIdentity>&& routes,
+                                          const std::vector<std::uint8_t>& excluded)
 {
   if (routes.empty()) {
     throw OpenCsdItmSessionError(TraceSetupFailure{TraceSetupOperation::EmptyFormattedRoutes});
@@ -279,6 +281,15 @@ OpenCsdFormattedItmSession::validateRoutes(std::vector<TraceRouteIdentity>&& rou
     }
     configured[*route.traceBusId] = true;
   }
+  for (const auto id : excluded) {
+    if (id >= configured.size() || !configured[id]) {
+      throw OpenCsdItmSessionError(TraceSetupFailure{TraceSetupOperation::InvalidFormattedRoute});
+    }
+    configured[id] = false;
+  }
+  routes.erase(std::remove_if(routes.begin(), routes.end(), [&](const auto& route) {
+    return !configured[*route.traceBusId];
+  }), routes.end());
   return std::move(routes);
 }
 
@@ -287,8 +298,9 @@ OpenCsdFormattedItmSession::OpenCsdFormattedItmSession(std::vector<TraceRouteIde
                                                        OpenCsdFormattedItmPacketSink& packetSink,
                                                        OpenCsdUnsupportedTraceIdSink unsupportedTraceIdSink,
                                                        OpenCsdSkippedBytesSink skippedBytesSink,
-                                                       EtmTraceDecoder* etmDecoder)
-  : m_etmDecoder(etmDecoder), m_routes(validateRoutes(std::move(routes))),
+                                                       EtmTraceDecoder* etmDecoder,
+                                                       std::vector<std::uint8_t> excluded)
+  : m_etmDecoder(etmDecoder), m_routes(validateRoutes(std::move(routes), excluded)),
     m_unsupportedTraceIdSink(std::move(unsupportedTraceIdSink)),
     m_skippedBytesSink(std::move(skippedBytesSink)),
     m_callbackErrors(std::make_unique<CallbackErrorState>()),
@@ -303,7 +315,7 @@ OpenCsdFormattedItmSession::OpenCsdFormattedItmSession(std::vector<TraceRouteIde
   (void)packetCallback;
   (void)rawFrameCallback;
 
-  m_treeSession.attachRawFrameMonitor(*m_rawFrameMonitor);
+  m_treeSession.attachRawFrameMonitor(*m_rawFrameMonitor, std::move(excluded));
   m_packetMonitors.reserve(m_routes.size());
   for (const auto& route : m_routes) {
     if (m_etmDecoder != nullptr && m_etmDecoder->contains(*route.traceBusId)) {

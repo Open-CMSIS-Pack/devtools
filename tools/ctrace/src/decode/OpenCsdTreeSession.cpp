@@ -161,7 +161,7 @@ void OpenCsdTreeSession::attachDecoderCallbacks(std::uint8_t channel, ITrcTypedB
                                            TraceSetupOperation::AttachPacketMonitor);
 }
 
-void OpenCsdTreeSession::attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor)
+void OpenCsdTreeSession::attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor, std::vector<std::uint8_t> excluded)
 {
   if (m_sourceType != OCSD_TRC_SRC_FRAME_FORMATTED) {
     throw OpenCsdTreeSessionError(TraceSetupFailure{TraceSetupOperation::RawMonitorRequiresFormatted});
@@ -172,6 +172,10 @@ void OpenCsdTreeSession::attachRawFrameMonitor(ITrcRawFrameIn& frameMonitor)
   OpenCsdSessionValidation::requireObject(attachPoint, TraceSetupOperation::RawFrameAttachPoint);
   OpenCsdSessionValidation::requireSuccess(attachPoint->attach(&frameMonitor),
                                            TraceSetupOperation::AttachRawFrameMonitor);
+  if (!excluded.empty()) {
+    OpenCsdSessionValidation::requireSuccess(deformatter->OutputFilterIDs(excluded, false),
+                                             TraceSetupOperation::FilterFrameIds);
+  }
 }
 
 void OpenCsdTreeSession::addTraceIdMemoryAccessor(Fn_MemAccID_CB callback, const void* context)

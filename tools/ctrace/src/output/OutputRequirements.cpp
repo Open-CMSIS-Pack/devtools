@@ -36,7 +36,7 @@ struct OutputPaths {
 };
 
 /** @brief Derives all output targets from one raw input path. */
-static OutputPaths outputPaths(const std::filesystem::path& rawInputPath, std::optional<EtmOutputMode> etmMode)
+static OutputPaths outputPaths(const std::filesystem::path& rawInputPath)
 {
   const auto captureName = rawInputPath.filename().stem();
   const auto solutionSetName = captureName.stem();
@@ -45,9 +45,6 @@ static OutputPaths outputPaths(const std::filesystem::path& rawInputPath, std::o
   }
   const auto outputDirectory = rawInputPath.parent_path();
   auto csvPath = outputDirectory / captureName;
-  if (etmMode.has_value()) {
-    csvPath += *etmMode == EtmOutputMode::Instructions ? ".instructions" : ".packets";
-  }
   csvPath += ".csv";
   auto ctfPath = outputDirectory / captureName;
   ctfPath += ".ctf";
@@ -107,7 +104,7 @@ static void reportRequirementError(DiagnosticSink& diagnostics, std::string mess
   });
 }
 
-/** @brief Fixes the CSV schema and checks CTF eligibility from configured ETM sources. */
+/** @brief Checks CTF eligibility from configured ETM sources. */
 class EtmOutputRequirements final {
 public:
   static std::vector<TraceRouteIdentity> excludedRoutes(const CtraceRunMeta& meta)
@@ -119,16 +116,6 @@ public:
       }
     }
     return routes;
-  }
-
-  static std::optional<EtmOutputMode> csvMode(const CtraceRunMeta& meta, EtmOutputMode requested)
-  {
-    for (const auto& route : meta.routes()) {
-      if (route.etmDecoder.has_value()) {
-        return requested;
-      }
-    }
-    return std::nullopt;
   }
 
   static bool ctfSupported(const CtraceRunMeta& meta, const TraceSelection& selection, DiagnosticSink& diagnostics)
@@ -150,7 +137,7 @@ public:
   static bool includesItmTypes(const TraceSelection& selection)
   {
     for (const auto type : kTraceEventTypeNames) {
-      if (type != "etmv3" && type != "etmv4" && selection.includesType(type)) {
+      if (type != "etmv3" && type != "etmv4" && type != "trigger" && selection.includesType(type)) {
         return true;
       }
     }
@@ -444,13 +431,11 @@ TraceOutputPlan planTraceOutputs(const TraceOutputRequest& request, const std::f
     return plan;
   }
 
-  const auto etmMode = EtmOutputRequirements::csvMode(ctraceRunMeta, request.etmOutput);
-  const auto paths = outputPaths(rawInputPath, etmMode);
+  const auto paths = outputPaths(rawInputPath);
   if (plan.csvRequested) {
     plan.csv = CsvOutputConfig{
         paths.csv,
         request.selection,
-        etmMode,
     };
   }
   if (plan.ctfRequested) {

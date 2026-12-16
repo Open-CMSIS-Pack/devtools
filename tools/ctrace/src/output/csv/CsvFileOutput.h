@@ -16,7 +16,6 @@
 #include <functional>
 #include <memory>
 #include <ostream>
-#include <optional>
 #include <string>
 #include <string_view>
 
@@ -47,16 +46,14 @@ public:
    * @param outputFile Final CSV path.
    * @param selection Optional event and stream filters.
    */
-  explicit CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection = {},
-                          std::optional<EtmOutputMode> etmMode = std::nullopt);
+  explicit CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection = {});
   /**
    * @brief Creates a CSV output using an injected stream factory.
    * @param outputFile Final CSV path.
    * @param selection Optional event and stream filters.
    * @param streamFactory Factory used to open the target stream.
    */
-  CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection, StreamFactory streamFactory,
-                 std::optional<EtmOutputMode> etmMode = std::nullopt);
+  CsvFileOutput(std::filesystem::path outputFile, TraceSelection selection, StreamFactory streamFactory);
   /** @brief Closes an active stream without throwing. */
   ~CsvFileOutput() override;
 
@@ -89,7 +86,6 @@ protected:
 private:
   std::filesystem::path m_outputFile;
   TraceSelection m_selection;
-  std::optional<EtmOutputMode> m_etmMode;
   StreamFactory m_streamFactory;
   std::unique_ptr<Stream> m_stream;
 };

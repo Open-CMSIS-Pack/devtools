@@ -767,8 +767,7 @@ TEST(CtraceUnitTests, testOutputPlanEtmSchemaPrecedesFiltersAndCtfFailurePreserv
   CollectingDiagnosticSink diagnostics;
   const auto plan = planOutputs(outputRequest(true, true), "input/capture.TB.raw", config, diagnostics);
   ASSERT_TRUE(plan.csv.has_value());
-  EXPECT_EQ(plan.csv->outputPath, std::filesystem::path("input/capture.TB.instructions.csv"));
-  EXPECT_EQ(plan.csv->etmMode, EtmOutputMode::Instructions);
+  EXPECT_EQ(plan.csv->outputPath, std::filesystem::path("input/capture.TB.csv"));
   EXPECT_FALSE(plan.ctf.has_value());
   EXPECT_TRUE(plan.csvRequested);
   EXPECT_TRUE(plan.ctfRequested);
@@ -779,14 +778,12 @@ TEST(CtraceUnitTests, testOutputPlanEtmSchemaPrecedesFiltersAndCtfFailurePreserv
   EXPECT_EQ(diagnostics.singleEvent().severity, DiagnosticSink::Severity::Error);
 
   auto request = outputRequest(true, true);
-  request.etmOutput = EtmOutputMode::Packets;
   request.selection.types = {"itm"};
   CollectingDiagnosticSink selectedDiagnostics;
   const auto selected = planOutputs(request, "input/capture.TB.raw", config, selectedDiagnostics);
   EXPECT_TRUE(selectedDiagnostics.events().empty());
   ASSERT_TRUE(selected.csv.has_value());
-  EXPECT_EQ(selected.csv->outputPath, std::filesystem::path("input/capture.TB.packets.csv"));
-  EXPECT_EQ(selected.csv->etmMode, EtmOutputMode::Packets);
+  EXPECT_EQ(selected.csv->outputPath, std::filesystem::path("input/capture.TB.csv"));
   ASSERT_TRUE(selected.ctf.has_value());
   ASSERT_EQ(selected.ctf->metadata.streams.size(), 1U);
   EXPECT_EQ(selected.ctf->metadata.streams.front().route.traceBusId, std::optional<std::uint8_t>(3U));

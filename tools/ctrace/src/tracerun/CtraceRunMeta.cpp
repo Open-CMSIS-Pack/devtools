@@ -34,15 +34,7 @@ struct ProcessorMeta {
   std::optional<std::uint32_t> itmEnableMask;
 };
 
-/** @brief Tests whether a feature leaf ends in one non-empty decimal index. */
-static bool hasDecimalSuffix(const std::string_view leaf, const std::string_view prefix)
-{
-  if (leaf.size() <= prefix.size() || leaf.substr(0U, prefix.size()) != prefix) {
-    return false;
-  }
-  return std::all_of(leaf.begin() + static_cast<std::ptrdiff_t>(prefix.size()), leaf.end(),
-                     [](const char character) { return character >= '0' && character <= '9'; });
-}
+using TraceRunSchema::hasDecimalSuffix;
 
 /** @brief Tests whether a reference type accepts one processor-scoped feature leaf. */
 static bool isProcessorScopedFeature(const std::string_view type, const std::string_view leaf)
@@ -52,8 +44,7 @@ static bool isProcessorScopedFeature(const std::string_view type, const std::str
   }
   if (type == "dwt") {
     return leaf == "timestamps" || leaf == "synchronization" || hasDecimalSuffix(leaf, "data#") ||
-           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
-           hasDecimalSuffix(leaf, "tracehalt#");
+           TraceRunSchema::condition(leaf) != TraceRunSchema::Condition::None;
   }
   if (type == "exception") {
     return leaf == "exceptions";
@@ -69,8 +60,7 @@ static bool isProcessorScopedFeature(const std::string_view type, const std::str
   }
   if (TraceRunSchema::isEtmType(type) || type == "trigger") {
     return leaf == "instructions" || leaf == "timesync" || leaf == "timestamps" ||
-           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
-           hasDecimalSuffix(leaf, "tracehalt#");
+           TraceRunSchema::condition(leaf) != TraceRunSchema::Condition::None;
   }
   return type == "global_ts" && leaf == "timesync";
 }
@@ -541,6 +531,7 @@ static CtraceRunSourceMeta sourceMeta(const TraceRunConfig& config, const TraceR
                              : std::optional<TraceRunDataSetup>{};
   meta.source = source;
   meta.label = reference.label;
+  meta.symbolFile = reference.symbolFile;
   if (reference.type != "dwt") {
     return meta;
   }
@@ -706,9 +697,9 @@ static bool isFormattedRouteFallback(const TraceRunReference& reference)
     if (leaf == "timestamps" || leaf == "synchronization") {
       return true;
     }
+    // A comparator can drive ETM directly. Only an explicit DWT stream carries match packets.
     return (reference.dataSetupIndex.has_value() && hasDecimalSuffix(leaf, "data#")) ||
-           hasDecimalSuffix(leaf, "instructions:start#") || hasDecimalSuffix(leaf, "instructions:stop#") ||
-           hasDecimalSuffix(leaf, "tracehalt#");
+           (reference.stream.has_value() && TraceRunSchema::isDwtConditionReference(reference));
   }
   return isNamedFormattedRouteFallback(reference.type, leaf);
 }
@@ -1128,9 +1119,7 @@ public:
     bool hasEtm = false;
     for (const auto& reference : config.references) {
       hasEtm = hasEtm || TraceRunSchema::isEtmType(reference.type);
-      if (reference.type == "trigger" && reference.stream.has_value()) {
-        fail(config, reference.line, MessageId::TraceRunTriggerStreamForbidden);
-      }
+      reference.validateSelectors(config.path);
     }
     if (hasEtm || !config.capabilities.empty() || !config.images.empty()) {
       normalizeProcessors(config);
@@ -1167,9 +1156,6 @@ public:
     }
     for (const auto& reference : config.references) {
       validateWrites(config, reference.registers);
-      if (!reference.packets.empty() && !TraceRunSchema::isEtmType(reference.type)) {
-        fail(config, reference.line, MessageId::TraceRunPacketUnsupportedType);
-      }
       if (TraceRunSchema::isEtmType(reference.type)) {
         validateReference(config, reference);
       }
@@ -1205,6 +1191,14 @@ public:
       }
       route.processorName = reference.processorName;
       route.etmDecoder = decoder;
+      if (inserted) {
+        const auto path = route.processorName ? *route.processorName + "/instructions" : "instructions";
+        route.eventOnly = std::none_of(config.setups.begin(), config.setups.end(), [&](const auto& setup) {
+          return !setup.disabled && setup.processorName == route.processorName &&
+              std::find(setup.featurePaths.begin(), setup.featurePaths.end(), path) != setup.featurePaths.end();
+        });
+      }
+      route.eventOnly = route.eventOnly && TraceRunSchema::condition(reference.ref) == TraceRunSchema::Condition::Halt;
     }
   }
 
@@ -1751,8 +1745,14 @@ CtraceRunMeta CtraceRunMeta::fromConfig(const TraceRunConfig& input)
   const auto config = EtmRouteMetadata::normalize(input);
   CtraceRunMeta ctraceRunMeta;
   ctraceRunMeta.m_configPath = config.path;
+  ctraceRunMeta.m_generatedBy = config.generatedBy;
   ctraceRunMeta.m_traceFormat = config.traceFormat;
   ctraceRunMeta.m_images = config.images;
+  for (const auto& reference : config.references) {
+    if (reference.type == "trigger") {
+      ctraceRunMeta.m_triggerRefs.push_back(reference.ref);
+    }
+  }
   validateDisabledReferences(config);
 
   if (TraceRunSchema::effectiveTraceFormat(config.traceFormat) == TraceRunFormat::Formatted) {
@@ -1767,6 +1767,11 @@ CtraceRunMeta CtraceRunMeta::fromConfig(const TraceRunConfig& input)
 const std::string& CtraceRunMeta::configPath() const
 {
   return m_configPath;
+}
+
+const std::optional<std::string>& CtraceRunMeta::generatedBy() const
+{
+  return m_generatedBy;
 }
 
 const std::optional<TraceRunFormat>& CtraceRunMeta::traceFormat() const
@@ -1787,4 +1792,35 @@ const std::vector<CtraceRunWarning>& CtraceRunMeta::warnings() const
 const std::vector<TraceCodeImage>& CtraceRunMeta::images() const
 {
   return m_images;
+}
+
+std::vector<std::string> CtraceRunMeta::matchingReferences(std::string_view type, std::optional<std::uint8_t> stream,
+                                                           std::string_view packet,
+                                                           std::optional<std::uint32_t> index) const
+{
+  std::vector<std::string> matches;
+  const auto add = [&](const std::string& ref) {
+    if (!ref.empty() && std::find(matches.begin(), matches.end(), ref) == matches.end()) {
+      matches.push_back(ref);
+    }
+  };
+  if (type == "trigger" && !stream && packet.empty() && !index) {
+    for (const auto& ref : m_triggerRefs) {
+      add(ref);
+    }
+  }
+  for (const auto& route : m_routes) {
+    if (stream && route.identity.traceBusId != stream) {
+      continue;
+    }
+    for (const auto& source : route.sources) {
+      if (source.type != type ||
+          (!packet.empty() && std::find(source.packets.begin(), source.packets.end(), packet) == source.packets.end()) ||
+          (index && std::find(source.indices.begin(), source.indices.end(), *index) == source.indices.end())) {
+        continue;
+      }
+      add(source.ref);
+    }
+  }
+  return matches;
 }
