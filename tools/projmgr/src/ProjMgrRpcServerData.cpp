@@ -189,6 +189,23 @@ RpcArgs::Device RpcDataCollector::FromRteDevice( RteDeviceItem* rteDevice, bool 
       memories.push_back(m);
     }
     d.memories = memories;
+    vector<RpcArgs::NpuFeature> npus;
+    for(auto feature : rteDevice->GetAllEffectiveProperties("feature")) {
+      const string& name = feature->GetAttribute("n");
+      if(feature->GetAttribute("type") != "NPU" || name.empty()) {
+        continue;
+      }
+      RpcArgs::NpuFeature npu;
+      npu.n = name;
+      const string& variant = feature->GetAttribute("m");
+      if(!variant.empty()) {
+        npu.m = variant;
+      }
+      npus.push_back(npu);
+    }
+    if(!npus.empty()) {
+      d.npu = npus;
+    }
   }
   return d;
 }

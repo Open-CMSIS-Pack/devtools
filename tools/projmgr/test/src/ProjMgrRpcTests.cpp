@@ -15,6 +15,7 @@
 #include "RteFsUtils.h"
 #include "yaml-cpp/yaml.h"
 
+#include <algorithm>
 #include <fstream>
 
 using namespace std;
@@ -291,6 +292,7 @@ TEST_F(ProjMgrRpcTests, RpcDeviceListContext) {
   EXPECT_EQ(deviceList.size(), 1);
   d0 = deviceList[0];
   EXPECT_EQ(d0["id"], "ARM::RteTest_ARMCM0_Dual");
+  EXPECT_FALSE(d0.contains("npu"));
 }
 
 TEST_F(ProjMgrRpcTests, RpcDeviceInfo) {
@@ -307,8 +309,10 @@ TEST_F(ProjMgrRpcTests, RpcDeviceInfo) {
   requests += FormatRequest(6, "GetDeviceInfo", json({{ "id", ""}}));
   //  only vendor
   requests += FormatRequest(7, "GetDeviceInfo", json({{ "id", "ARM::"}}));
+  requests += FormatRequest(8, "GetDeviceInfo", json({{ "id", "ARM::RteTest_ARMCM3"}}));
 
   const auto responses = RunRpcMethods(requests);
+  ASSERT_EQ(responses.size(), 8);
   EXPECT_TRUE(responses[0]["result"]["success"]);
   EXPECT_TRUE(responses[1]["result"]["success"]);
   EXPECT_TRUE(responses[2]["result"]["success"]);
@@ -346,8 +350,21 @@ TEST_F(ProjMgrRpcTests, RpcDeviceInfo) {
   EXPECT_EQ(m0["size"], "0x00080000");
   EXPECT_EQ(m0["access"], "rx");
 
+  const json expectedNpus = json::array({
+    {{"n", "Ethos-U55"}, {"m", "128MACs"}},
+    {{"n", "Ethos-U55"}, {"m", "256MACs"}},
+    {{"n", "Ethos-U85"}}
+  });
+  ASSERT_TRUE(d1["npu"].is_array());
+  EXPECT_TRUE(is_permutation(d1["npu"].begin(), d1["npu"].end(), expectedNpus.begin(), expectedNpus.end()))
+    << "Expected " << expectedNpus << ", received " << d1["npu"];
+
   d1 = responses[2]["result"]["device"];
   EXPECT_EQ(d1["id"], "ARM::RteTest_ARMCM0_Dual");
+
+  const auto& noNpuResult = responses[7]["result"];
+  ASSERT_TRUE(noNpuResult["success"]);
+  EXPECT_FALSE(noNpuResult["device"].contains("npu"));
 }
 
 TEST_F(ProjMgrRpcTests, RpcDeviceInfoUsesInheritedAdiV6) {

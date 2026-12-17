@@ -24,8 +24,8 @@ include(FetchContent)
 FetchContent_Declare(
   rpc-interface
   DOWNLOAD_EXTRACT_TIMESTAMP ON
-  URL https://github.com/Open-CMSIS-Pack/csolution-rpc/releases/download/v0.0.13/csolution-rpc.zip
-  URL_HASH SHA256=88176642824233034926e99a79e229cc5fb47a487d42fa77ca6df7e20affa740
+  URL https://github.com/Open-CMSIS-Pack/csolution-rpc/releases/download/v0.0.14/csolution-rpc.zip
+  URL_HASH SHA256=f51c1e01af29db7124275868e089409b78c86c574b48f395bd4d0c6a329f8ae1
 )
 FetchContent_MakeAvailable(rpc-interface)
 
