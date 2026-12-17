@@ -205,11 +205,7 @@ string RteUtils::ExpandAccessSequences(const string& src, const StrMap& variable
   string ret = src;
   if (regex_match(ret, regex(".*\\$.*\\$.*"))) {
     for (const auto& [varName, replacement] : variables) {
-      const string var = "$" + varName + "$";
-      size_t index = 0;
-      while ((index = ret.find(var)) != string::npos) {
-        ret.replace(index, var.length(), replacement);
-      }
+      ReplaceAll(ret, "$" + varName + "$", replacement);
     }
   }
   return ret;

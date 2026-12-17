@@ -1,0 +1,24 @@
+solution:
+  packs:
+    - pack: ARM::RteTest_DFP
+
+  target-types:
+    - type: CM0
+      board: RteTest Dummy board
+
+  build-types:
+    - type: Debug
+      variables:
+        - BUILDVAR: build-debug
+    - type: Release
+      variables:
+        - BUILDVAR: build-release
+
+  projects:
+    - cmake:
+        source: ./cmake/presets
+        project-id: firmware
+        device: :cm0_core0
+        preset:
+          configure: $BuildType$
+          build: $BUILDVAR$

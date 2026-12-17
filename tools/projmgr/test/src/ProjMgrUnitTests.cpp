@@ -8344,6 +8344,25 @@ TEST_F(ProjMgrUnitTests, CmakeSupportPresets) {
   EXPECT_EQ("../cmake/presets/Debug/explicit.elf", run[1]["file"].as<string>());
 }
 
+TEST_F(ProjMgrUnitTests, CmakeSupportPresetVariables) {
+  const string folder = testinput_folder + "/CmakeSupport";
+  const string csolution = folder + "/preset-variables.csolution.yml";
+  char* argv[] = { nullptr, (char*)"convert", (char*)csolution.c_str(), (char*)"--context", (char*)"firmware.*+CM0" };
+  ASSERT_EQ(0, RunProjMgr(5, argv, m_envp));
+
+  for (const string buildType : { "Debug", "Release" }) {
+    SCOPED_TRACE(buildType);
+    const string path = folder + "/out/firmware/CM0/" + buildType + "/firmware." + buildType + "+CM0.cbuild.yml";
+    const auto build = YAML::LoadFile(path)["build"];
+    const auto preset = build["cmake"]["preset"];
+    const string binaryDir = "../../../../cmake/presets/build/" + buildType;
+    EXPECT_EQ(buildType, preset["configure"].as<string>());
+    EXPECT_EQ("build-" + RteUtils::ToLower(buildType), preset["build"].as<string>());
+    EXPECT_EQ(binaryDir, preset["binary-dir"].as<string>());
+    EXPECT_EQ(binaryDir + "/firmware.elf", build["output"][0]["file"].as<string>());
+  }
+}
+
 TEST_F(ProjMgrUnitTests, CmakeSupportMultiConfigPresetsRequireImages) {
   const string folder = testinput_folder + "/CmakeSupport";
   const string csolution = folder + "/multi-config.csolution.yml";
