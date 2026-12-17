@@ -11,6 +11,15 @@
       "name": "configure-in-source",
       "generator": "Ninja",
       "binaryDir": "."
+    },
+    {
+      "name": "Debug",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}"
+    },
+    {
+      "name": "Release",
+      "inherits": "Debug"
     }
   ],
   "buildPresets": [
@@ -21,6 +30,14 @@
     {
       "name": "build-in-source",
       "configurePreset": "configure-in-source"
+    },
+    {
+      "name": "build-debug",
+      "configurePreset": "Debug"
+    },
+    {
+      "name": "build-release",
+      "configurePreset": "Release"
     }
   ]
 }

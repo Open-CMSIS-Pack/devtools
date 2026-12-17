@@ -5727,6 +5727,18 @@ bool ProjMgrWorker::ProcessOutputFilenames(ContextItem& context) {
   using Generator = ResolvedCmakePresets::Generator;
   auto presetGenerator = Generator::SingleConfig;
   if (!context.cmake.configurePreset.empty()) {
+    // Resolve preset names before looking up the binary directory for this context.
+    for (auto* preset : { &context.cmake.configurePreset, &context.cmake.buildPreset }) {
+      const string name = RteUtils::ExpandAccessSequences(*preset, context.variables);
+      if (!GetAndValidateAccessSequence(context, name)) {
+        return false;
+      }
+      if (name.empty()) {
+        ProjMgrLogger::Get().Error("CMake 'preset' requires both 'configure' and 'build' names", context.name, context.csolution->path);
+        return false;
+      }
+      *preset = name;
+    }
     try {
       const auto presets = ResolveCmakePresets(context);
       context.cmakeBinaryDir = presets.binaryDir;
